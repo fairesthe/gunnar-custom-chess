@@ -46,6 +46,24 @@ def acquire_save_lock():
         _owns_save = False
 
 
+def release_save_lock():
+    global _save_lock_file, _owns_save
+    if _save_lock_file is not None:
+        try:
+            _save_lock_file.seek(0)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(_save_lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+        except Exception:
+            pass
+        try:
+            _save_lock_file.close()
+        except Exception:
+            pass
+        _save_lock_file = None
+    _owns_save = False
+
+
 def read_save_file():
     if not os.path.isfile(SAVE_PATH):
         return {}
@@ -851,6 +869,7 @@ class api:
             return res
         import threading
         def restart():
+            release_save_lock()
             subprocess.Popen([sys.executable, *sys.argv], cwd=BASE_DIR)
             if _app_window:
                 _app_window.destroy()
