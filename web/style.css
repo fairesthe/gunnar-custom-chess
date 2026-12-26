@@ -676,7 +676,7 @@ body.is-dragging * {
     object-fit: contain;
     border-radius: 6px;
     border: 1px solid var(--border-subtle);
-    background: repeating-conic-gradient(#2e2e2e 0% 25%, #1e1e1e 0% 50%) 50% / 16px 16px;
+    background: repeating-conic-gradient(#ffffff 0% 25%, #cccccc 0% 50%) 50% / 16px 16px;
 }
 
 .asset-row-left {
@@ -691,7 +691,7 @@ body.is-dragging * {
     height: 26px;
     object-fit: contain;
     border-radius: 3px;
-    background: repeating-conic-gradient(#2e2e2e 0% 25%, #1e1e1e 0% 50%) 50% / 10px 10px;
+    background: repeating-conic-gradient(#ffffff 0% 25%, #cccccc 0% 50%) 50% / 10px 10px;
     flex-shrink: 0;
 }
 
@@ -757,7 +757,7 @@ body.is-dragging * {
     border-radius: 0;
     border: 1px solid var(--border-subtle);
     cursor: crosshair;
-    background: repeating-conic-gradient(#2e2e2e 0% 25%, #1e1e1e 0% 50%) 50% / 16px 16px;
+    background: repeating-conic-gradient(#ffffff 0% 25%, #cccccc 0% 50%) 50% / 16px 16px;
     touch-action: none;
     display: block;
 }
