@@ -390,6 +390,12 @@ function handle_mod_mismatch(payload) {
     mod_sync_buttons.hidden = false
     mod_sync_accept_btn.disabled = false
     mod_sync_modal.hidden = false
+    if (typeof game_screen !== "undefined" && game_screen) {
+        game_screen.hidden = true
+    }
+    if (typeof title_screen !== "undefined" && title_screen) {
+        title_screen.hidden = false
+    }
 }
 
 mod_sync_cancel_btn.addEventListener("click", () => {
@@ -438,6 +444,12 @@ register_net_event("mod_sync_request", async () => {
     mod_sync_progress_bar.style.width = "0%"
     mod_sync_progress_text.textContent = "0%"
     mod_sync_modal.hidden = false
+    if (typeof game_screen !== "undefined" && game_screen) {
+        game_screen.hidden = true
+    }
+    if (typeof title_screen !== "undefined" && title_screen) {
+        title_screen.hidden = false
+    }
 
     send_net_event("mod_sync_start", { total_bytes, total_mods: bundles.length })
 

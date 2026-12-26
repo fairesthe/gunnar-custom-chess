@@ -1645,8 +1645,12 @@ net_state.on_status = (status, detail, state) => {
         hide_join_error()
         in_online_game = true
         stop_disconnect_timer()
+    } else if (status === "connected") {
         flipped = state.color === "b"
-        show_game_screen()
+        const sync_modal = document.getElementById("mod-sync-modal")
+        if (!sync_modal || sync_modal.hidden) {
+            show_game_screen()
+        }
     } else if (status === "error") {
         if (detail === "peer-unavailable" || detail === "enter code") {
             show_join_error("invalid room")
