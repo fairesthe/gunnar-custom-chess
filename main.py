@@ -1031,13 +1031,16 @@ def get_local_commit_count():
 
 def start_update_check_bg():
     import threading
+    import time
     def worker():
         global _cached_update, _update_checked
-        info = check_for_update_any()
-        if isinstance(info, dict):
-            info["local_count"] = get_local_commit_count()
-        _cached_update = info
-        _update_checked = True
+        while True:
+            info = check_for_update_any()
+            if isinstance(info, dict):
+                info["local_count"] = get_local_commit_count()
+            _cached_update = info
+            _update_checked = True
+            time.sleep(60)
     threading.Thread(target=worker, daemon=True).start()
 
 

@@ -637,9 +637,11 @@
                         }
                         return
                     }
-                    if ((!info || !info.checked) && tries < 15) {
-                        setTimeout(() => poll(tries + 1), 1000)
+                    if (!info || !info.checked) {
+                        if (tries < 15) setTimeout(() => poll(tries + 1), 1000)
+                        return
                     }
+                    setTimeout(() => poll(tries), 30000)
                 } catch {}
             }
             poll()
