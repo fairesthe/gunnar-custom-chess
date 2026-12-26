@@ -637,6 +637,19 @@
                         }
                         return
                     }
+                    if (info && info.needs_relaunch) {
+                        btn.textContent = "relaunch to update"
+                        btn.hidden = false
+                        if (!bound_click) {
+                            bound_click = true
+                            btn.addEventListener("click", async () => {
+                                btn.disabled = true
+                                btn.textContent = "relaunching..."
+                                await window.pywebview.api.apply_update()
+                            })
+                        }
+                        return
+                    }
                     if (!info || !info.checked) {
                         if (tries < 15) setTimeout(() => poll(tries + 1), 1000)
                         return
