@@ -834,6 +834,15 @@ class api:
     def check_for_update(self):
         return {**_cached_update, "checked": _update_checked}
 
+    def force_check_for_update(self):
+        global _cached_update, _update_checked
+        info = check_for_update_any()
+        if isinstance(info, dict):
+            info["local_count"] = get_local_commit_count()
+        _cached_update = info
+        _update_checked = True
+        return {**_cached_update, "checked": True}
+
     def apply_update(self):
         res = apply_update_any()
         if not res.get("ok"):
@@ -1029,27 +1038,15 @@ def get_local_commit_count():
     return 0
 
 
-_startup_commit_count = 0
-
-
 def start_update_check_bg():
     import threading
-    import time
     def worker():
-        global _cached_update, _update_checked, _startup_commit_count
-        if _startup_commit_count == 0:
-            _startup_commit_count = get_local_commit_count()
-        while True:
-            info = check_for_update_any()
-            if isinstance(info, dict):
-                local_count = get_local_commit_count()
-                info["local_count"] = local_count
-                info["needs_relaunch"] = bool(
-                    _startup_commit_count > 0 and local_count > _startup_commit_count
-                )
-            _cached_update = info
-            _update_checked = True
-            time.sleep(60)
+        global _cached_update, _update_checked
+        info = check_for_update_any()
+        if isinstance(info, dict):
+            info["local_count"] = get_local_commit_count()
+        _cached_update = info
+        _update_checked = True
     threading.Thread(target=worker, daemon=True).start()
 
 

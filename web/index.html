@@ -47,7 +47,10 @@
         <span id="title-mods-count" class="title-mods-count muted"></span>
         <div class="title-footer-right">
             <button id="title-update-btn" class="btn btn-primary title-update-btn" type="button" hidden>update available</button>
-            <span id="title-version" class="title-version muted" hidden></span>
+            <div class="title-version-row">
+                <a id="title-check-link" class="title-check-link" href="#">check for update</a>
+                <span id="title-version" class="title-version muted" hidden></span>
+            </div>
             <a id="title-author-link" class="title-author-link muted" href="https://github.com/fairesthe">created by fairesthe</a>
         </div>
     </section>
@@ -609,52 +612,56 @@
             }
             const btn = document.getElementById("title-update-btn")
             const ver_el = document.getElementById("title-version")
+            const check_link = document.getElementById("title-check-link")
             if (!btn || !window.pywebview || !window.pywebview.api || !window.pywebview.api.check_for_update) return
             let bound_click = false
+            function apply_update_info(info) {
+                if (ver_el && info && info.local_count) {
+                    window.app_version = Number(info.local_count) || 0
+                    ver_el.textContent = `v${info.local_count}`
+                    ver_el.hidden = false
+                }
+                if (info && info.available) {
+                    const n = Number(info.behind) || 1
+                    btn.textContent = n === 1 ? "update available (1)" : `update available (${n})`
+                    btn.hidden = false
+                    if (!bound_click) {
+                        bound_click = true
+                        btn.addEventListener("click", async () => {
+                            btn.disabled = true
+                            btn.textContent = "updating..."
+                            const res = await window.pywebview.api.apply_update()
+                            if (!res || !res.ok) {
+                                btn.disabled = false
+                                btn.textContent = "update failed"
+                            }
+                        })
+                    }
+                    return true
+                }
+                return false
+            }
+            if (check_link) {
+                check_link.addEventListener("click", async (e) => {
+                    e.preventDefault()
+                    if (!window.pywebview.api.force_check_for_update) return
+                    check_link.textContent = "checking..."
+                    try {
+                        const info = await window.pywebview.api.force_check_for_update()
+                        const has_update = apply_update_info(info)
+                        check_link.textContent = has_update ? "update found" : "up to date"
+                    } catch {
+                        check_link.textContent = "check failed"
+                    }
+                })
+            }
             async function poll(tries = 0) {
                 try {
                     const info = await window.pywebview.api.check_for_update()
-                    if (ver_el && info && info.local_count) {
-                        window.app_version = Number(info.local_count) || 0
-                        ver_el.textContent = `v${info.local_count}`
-                        ver_el.hidden = false
+                    if (apply_update_info(info)) return
+                    if ((!info || !info.checked) && tries < 15) {
+                        setTimeout(() => poll(tries + 1), 1000)
                     }
-                    if (info && info.available) {
-                        const n = Number(info.behind) || 1
-                        btn.textContent = n === 1 ? "update available (1)" : `update available (${n})`
-                        btn.hidden = false
-                        if (!bound_click) {
-                            bound_click = true
-                            btn.addEventListener("click", async () => {
-                                btn.disabled = true
-                                btn.textContent = "updating..."
-                                const res = await window.pywebview.api.apply_update()
-                                if (!res || !res.ok) {
-                                    btn.disabled = false
-                                    btn.textContent = "update failed"
-                                }
-                            })
-                        }
-                        return
-                    }
-                    if (info && info.needs_relaunch) {
-                        btn.textContent = "relaunch to update"
-                        btn.hidden = false
-                        if (!bound_click) {
-                            bound_click = true
-                            btn.addEventListener("click", async () => {
-                                btn.disabled = true
-                                btn.textContent = "relaunching..."
-                                await window.pywebview.api.apply_update()
-                            })
-                        }
-                        return
-                    }
-                    if (!info || !info.checked) {
-                        if (tries < 15) setTimeout(() => poll(tries + 1), 1000)
-                        return
-                    }
-                    setTimeout(() => poll(tries), 30000)
                 } catch {}
             }
             poll()

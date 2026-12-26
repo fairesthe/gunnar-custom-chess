@@ -402,6 +402,22 @@ body.is-dragging * {
     color: var(--text-main);
 }
 
+.title-version-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.title-check-link {
+    font-size: 13px;
+    color: var(--accent-green-hover);
+    text-decoration: none;
+}
+
+.title-check-link:hover {
+    text-decoration: underline;
+}
+
 .title-version {
     font-size: 13px;
     pointer-events: none;
