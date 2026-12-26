@@ -382,6 +382,14 @@ body.is-dragging * {
     pointer-events: none;
 }
 
+.title-update-btn {
+    position: fixed;
+    bottom: 14px;
+    right: 20px;
+    padding: 6px 12px;
+    font-size: 13px;
+}
+
 .back-top-left {
     position: fixed;
     top: 20px;

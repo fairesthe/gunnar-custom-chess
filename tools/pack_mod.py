@@ -7,7 +7,7 @@ import zipfile
 # mod zipper script
 # --------------------
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODS_DIR = os.path.join(BASE_DIR, "mods")
 DIST_DIR = os.path.join(BASE_DIR, "dist")
 SKIP_FILES = {"AGENTS.md", "PROMPT.md", "mod_template.json", ".DS_Store", "Thumbs.db"}

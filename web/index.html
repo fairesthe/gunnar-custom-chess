@@ -45,6 +45,7 @@
             </div>
         </div>
         <span id="title-mods-count" class="title-mods-count muted"></span>
+        <button id="title-update-btn" class="btn btn-primary title-update-btn" type="button" hidden>update available</button>
     </section>
 
     <section id="mods-screen" class="mods-screen" hidden>
@@ -572,5 +573,33 @@
     <script src="pieces.js"></script>
     <script src="board.js"></script>
     <script src="mods.js"></script>
+    <script>
+        // check github remote and show the nag button if behind
+        async function setup_update_nag() {
+            const btn = document.getElementById("title-update-btn")
+            if (!btn || !window.pywebview || !window.pywebview.api || !window.pywebview.api.check_for_update) return
+            try {
+                const info = await window.pywebview.api.check_for_update()
+                if (!info || !info.available) return
+                const n = Number(info.behind) || 1
+                btn.textContent = n === 1 ? "update available (1)" : `update available (${n})`
+                btn.hidden = false
+                btn.addEventListener("click", async () => {
+                    btn.disabled = true
+                    btn.textContent = "updating..."
+                    const res = await window.pywebview.api.apply_update()
+                    if (!res || !res.ok) {
+                        btn.disabled = false
+                        btn.textContent = "update failed"
+                    }
+                })
+            } catch {}
+        }
+        if (window.pywebview && window.pywebview.api) {
+            setup_update_nag()
+        } else {
+            window.addEventListener("pywebviewready", setup_update_nag)
+        }
+    </script>
 </body>
 </html>

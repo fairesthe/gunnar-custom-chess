@@ -4,6 +4,9 @@ import json
 import os
 import shutil
 import subprocess
+import sys
+import tempfile
+import urllib.request
 import zipfile
 import webview
 
@@ -17,6 +20,10 @@ MODS_TEMP_DIR = os.path.join(BASE_DIR, "mods_temp")
 MODELS_DIR = os.path.join(BASE_DIR, "models")
 SAVE_PATH = os.path.join(BASE_DIR, "save.json")
 LOCK_PATH = os.path.join(BASE_DIR, "save.lock")
+VERSION_PATH = os.path.join(BASE_DIR, "version.txt")
+GITHUB_REPO = "fairesthe/gunnar-custom-chess"
+GITHUB_BRANCH = "main"
+UPDATE_SKIP = {"mods", "mods_temp", "models", "dist", "save.json", "save.lock", ".git"}
 _app_window = None
 _rembg_session = None
 _save_lock_file = None
@@ -418,7 +425,7 @@ class api:
         update_notice = (
             f"> **UPDATE NOTICE:** This mod template was updated (now version `{manifest['version']}`). "
             f"Update the existing `mod.js` and `mod.css` to match the Rules & Goal and Available Mod Assets below, "
-            f"then re-pack with `python pack_mod.py {safe_id}`.\n\n"
+            f"then re-pack with `python tools/pack_mod.py {safe_id}`.\n\n"
             if is_edit
             else ""
         )
@@ -440,10 +447,10 @@ class api:
             f"- You may read or **copy** base assets from `../../web/assets/` into this mod's `assets/` folder.\n"
             f"- Do not rename existing files inside `assets/`.\n"
             f"- If a custom asset is not provided, generate a crisp `.svg` inside `assets/` or copy and edit an existing `.svg`/`.png` with Python/Pillow.\n"
-            f"- If the user only provided one image for a custom piece (missing white or black team variant), run `python ../../forgotcolors.py assets/<image> assets <piece_name>` to generate `w_<piece_name>.png` and `b_<piece_name>.png` with thick contrasting outlines.\n"
+            f"- If the user only provided one image for a custom piece (missing white or black team variant), run `python ../../tools/forgotcolors.py assets/<image> assets <piece_name>` to generate `w_<piece_name>.png` and `b_<piece_name>.png` with thick contrasting outlines.\n"
             f"{icon_line}"
             f"- **If anything in the Rules & Goal or assets is ambiguous or has open ends, ask brief, direct clarifying questions before coding.**\n"
-            f"- When finished, run `python pack_mod.py {safe_id}` from the project root to build `dist/{safe_id}.zip`.\n"
+            f"- When finished, run `python tools/pack_mod.py {safe_id}` from the project root to build `dist/{safe_id}.zip`.\n"
             f"- In your final reply, be brief and direct: confirm the mod is complete and packed, and clearly tell the user to return to **Gunnar's Custom Chess** (it auto-reloads) and click **test in sandbox** to try it out.\n\n"
             f"## Rules & Goal\n\n"
             f"{rules or '(describe the custom rules or pieces here)'}\n\n"
@@ -783,6 +790,173 @@ class api:
         if os.name == "nt":
             os.startfile(target)
         return True
+
+    def check_for_update(self):
+        return check_for_update_any()
+
+    def apply_update(self):
+        res = apply_update_any()
+        if not res.get("ok"):
+            return res
+        import threading
+        def restart():
+            subprocess.Popen([sys.executable, *sys.argv], cwd=BASE_DIR)
+            if _app_window:
+                _app_window.destroy()
+        threading.Timer(0.2, restart).start()
+        return {"ok": True}
+
+
+# --------------------
+# git auto updater
+# --------------------
+
+def run_git(*args, timeout=8):
+    git_bin = shutil.which("git")
+    if not git_bin:
+        return None
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    try:
+        return subprocess.run(
+            [git_bin, *args],
+            cwd=BASE_DIR,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            creationflags=flags,
+        )
+    except Exception:
+        return None
+
+
+def check_git_update():
+    if not os.path.isdir(os.path.join(BASE_DIR, ".git")):
+        return {"available": False}
+    fetch = run_git("fetch", "origin", "main", timeout=8)
+    if not fetch or fetch.returncode != 0:
+        return {"available": False}
+
+    local = run_git("rev-parse", "HEAD")
+    remote = run_git("rev-parse", "origin/main")
+    if not local or not remote or local.returncode != 0 or remote.returncode != 0:
+        return {"available": False}
+
+    local_sha = local.stdout.strip()
+    remote_sha = remote.stdout.strip()
+    if not local_sha or local_sha == remote_sha:
+        return {"available": False}
+
+    behind = run_git("merge-base", "--is-ancestor", local_sha, remote_sha)
+    if not behind or behind.returncode != 0:
+        return {"available": False}
+
+    count_res = run_git("rev-list", "--count", f"{local_sha}..{remote_sha}")
+    behind_count = int(count_res.stdout.strip()) if count_res and count_res.returncode == 0 and count_res.stdout.strip().isdigit() else 1
+    return {"available": True, "behind": behind_count}
+
+
+def pull_git_update():
+    pull = run_git("pull", "--ff-only", "origin", "main", timeout=15)
+    if not pull or pull.returncode != 0:
+        err = (pull.stderr or "").strip() if pull else "git failed"
+        print(f"[update] pull failed ({err})", flush=True)
+        return {"ok": False, "error": err}
+    print("[update] pulled latest version from github restarting", flush=True)
+    return {"ok": True}
+
+
+def fetch_github_head_sha(timeout=8):
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/commits/{GITHUB_BRANCH}"
+    req = urllib.request.Request(url, headers={"User-Agent": "gunnar-custom-chess"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            return str(data.get("sha") or "").strip()
+    except Exception:
+        return ""
+
+
+def read_local_version():
+    if not os.path.isfile(VERSION_PATH):
+        return ""
+    try:
+        with open(VERSION_PATH, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except Exception:
+        return ""
+
+
+def write_local_version(sha):
+    try:
+        with open(VERSION_PATH, "w", encoding="utf-8") as f:
+            f.write(sha.strip())
+    except Exception:
+        pass
+
+
+def check_zip_update():
+    remote_sha = fetch_github_head_sha()
+    if not remote_sha:
+        return {"available": False}
+    local_sha = read_local_version()
+    if not local_sha:
+        # first run from a downloaded zip so save this as our baseline
+        write_local_version(remote_sha)
+        return {"available": False}
+    if local_sha == remote_sha:
+        return {"available": False}
+    return {"available": True, "behind": 1}
+
+
+def pull_zip_update():
+    remote_sha = fetch_github_head_sha(timeout=15)
+    url = f"https://github.com/{GITHUB_REPO}/archive/refs/heads/{GITHUB_BRANCH}.zip"
+    req = urllib.request.Request(url, headers={"User-Agent": "gunnar-custom-chess"})
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            zip_path = os.path.join(tmp, "update.zip")
+            with urllib.request.urlopen(req, timeout=30) as resp, open(zip_path, "wb") as out:
+                shutil.copyfileobj(resp, out)
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                zf.extractall(tmp)
+                top = next(
+                    (os.path.join(tmp, d) for d in os.listdir(tmp) if os.path.isdir(os.path.join(tmp, d))),
+                    None,
+                )
+                if not top:
+                    return {"ok": False, "error": "empty archive"}
+                for entry in os.listdir(top):
+                    if entry in UPDATE_SKIP:
+                        continue
+                    src = os.path.join(top, entry)
+                    dst = os.path.join(BASE_DIR, entry)
+                    if os.path.isdir(src):
+                        shutil.copytree(src, dst, dirs_exist_ok=True)
+                    else:
+                        shutil.copy2(src, dst)
+        if remote_sha:
+            write_local_version(remote_sha)
+        print("[update] downloaded latest zip from github restarting", flush=True)
+        return {"ok": True}
+    except Exception as err:
+        print(f"[update] zip update failed ({err})", flush=True)
+        return {"ok": False, "error": str(err)}
+
+
+def can_use_git():
+    return os.path.isdir(os.path.join(BASE_DIR, ".git")) and bool(shutil.which("git"))
+
+
+def check_for_update_any():
+    if can_use_git():
+        return check_git_update()
+    return check_zip_update()
+
+
+def apply_update_any():
+    if can_use_git():
+        return pull_git_update()
+    return pull_zip_update()
 
 
 def main():
