@@ -114,7 +114,16 @@
             </div>
 
             <div class="stack">
-                <span class="label">what does the mod do?</span>
+                <div class="create-assets-head">
+                    <span class="label">what does the mod do?</span>
+                    <button id="copy-ai-prompt-btn" class="btn btn-icon-row mod-btn" type="button">
+                        <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <rect x="9" y="9" width="13" height="13" rx="2"/>
+                            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                        </svg>
+                        <span>copy prompt for ai</span>
+                    </button>
+                </div>
                 <textarea id="create-mod-rules" class="input rules-area" rows="5" placeholder="describe custom pieces, rules, animations, or ui changes"></textarea>
             </div>
 
@@ -122,8 +131,20 @@
                 <div class="create-assets-head">
                     <span class="label">assets</span>
                     <div class="row-gap" style="width: auto;">
-                        <button id="draw-asset-btn" class="btn mod-btn" type="button">draw asset</button>
-                        <button id="pick-mod-assets-btn" class="btn mod-btn" type="button">add assets</button>
+                        <button id="draw-asset-btn" class="btn btn-icon-row mod-btn" type="button">
+                            <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M12 20h9"/>
+                                <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/>
+                            </svg>
+                            <span>draw asset</span>
+                        </button>
+                        <button id="pick-mod-assets-btn" class="btn btn-icon-row mod-btn" type="button">
+                            <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M12 5v14"/>
+                                <path d="M5 12h14"/>
+                            </svg>
+                            <span>add assets</span>
+                        </button>
                     </div>
                 </div>
                 <div id="asset-drop-zone" class="asset-drop-zone">
@@ -299,6 +320,17 @@
                 <button id="json-action-btn" class="btn btn-primary full-w" type="button">copy</button>
             </div>
         </div>
+    </div>
+
+    <div id="mod-reload-toast" class="mod-toast" hidden>
+        <span>mod updated</span>
+        <button id="mod-reload-toast-btn" class="btn btn-primary mod-btn" type="button">reload</button>
+    </div>
+
+    <div id="mod-error-toast" class="mod-toast mod-toast-error" hidden>
+        <span id="mod-error-toast-text" class="mod-toast-text"></span>
+        <button id="mod-error-copy-btn" class="btn mod-btn" type="button">copy error</button>
+        <button id="mod-error-close-btn" class="btn mod-btn" type="button">dismiss</button>
     </div>
 
     <div id="active-mods-modal" class="modal-backdrop" hidden>

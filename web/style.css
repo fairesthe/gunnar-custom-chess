@@ -1607,3 +1607,33 @@ body.is-dragging * {
         max-height: 260px;
     }
 }
+
+.mod-toast {
+    position: fixed;
+    bottom: 20px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 900;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    font-size: 13px;
+}
+
+.mod-toast-error {
+    bottom: 66px;
+    border-color: rgba(235, 97, 80, 0.65);
+    max-width: min(640px, 90vw);
+}
+
+.mod-toast-text {
+    color: #ff9c90;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}

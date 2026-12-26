@@ -2199,3 +2199,94 @@ if (typeof on_net_status === "function") {
         }
     })
 }
+
+// --------------------
+// mod dev helpers (reload toast, copy prompt, error overlay)
+// --------------------
+
+const copy_ai_prompt_btn = document.getElementById("copy-ai-prompt-btn")
+if (copy_ai_prompt_btn) {
+    copy_ai_prompt_btn.addEventListener("click", async () => {
+        const mod_id = (create_mod_id && create_mod_id.value) || last_created_folder || "<mod_id>"
+        const msg = `Re-read mods/${mod_id}/AGENTS.md — the prompt changed. Update mod.js and mod.css to match, then re-pack with python tools/pack_mod.py ${mod_id}.`
+        try {
+            await navigator.clipboard.writeText(msg)
+            const span = copy_ai_prompt_btn.querySelector("span")
+            if (span) {
+                const orig = span.textContent
+                span.textContent = "copied!"
+                setTimeout(() => { span.textContent = orig }, 1500)
+            }
+        } catch {}
+    })
+}
+
+const mod_reload_toast = document.getElementById("mod-reload-toast")
+const mod_reload_toast_btn = document.getElementById("mod-reload-toast-btn")
+let test_watch_last_mtime = 0
+
+if (mod_reload_toast_btn) {
+    mod_reload_toast_btn.addEventListener("click", () => {
+        const id = testing_mod_folder || ""
+        if (id) {
+            try { sessionStorage.setItem("cc_test_mod", id) } catch {}
+        }
+        window.location.reload()
+    })
+}
+
+setInterval(async () => {
+    if (!testing_mod_folder || !mod_reload_toast) return
+    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.get_mod_status) return
+    try {
+        const st = await window.pywebview.api.get_mod_status(testing_mod_folder)
+        const mt = Number(st && st.mtime) || 0
+        if (!mt) return
+        if (test_watch_last_mtime === 0) {
+            test_watch_last_mtime = mt
+        } else if (mt > test_watch_last_mtime) {
+            test_watch_last_mtime = mt
+            mod_reload_toast.hidden = false
+        }
+    } catch {}
+}, 2000)
+
+const mod_error_toast = document.getElementById("mod-error-toast")
+const mod_error_toast_text = document.getElementById("mod-error-toast-text")
+const mod_error_copy_btn = document.getElementById("mod-error-copy-btn")
+const mod_error_close_btn = document.getElementById("mod-error-close-btn")
+let last_mod_error = ""
+
+function show_mod_error_toast(msg) {
+    if (!testing_mod_folder || !mod_error_toast || !mod_error_toast_text) return
+    last_mod_error = String(msg || "unknown error")
+    mod_error_toast_text.textContent = last_mod_error
+    mod_error_toast.hidden = false
+}
+
+window.addEventListener("error", (e) => {
+    if (!testing_mod_folder) return
+    show_mod_error_toast(`${e.message} (${e.filename}:${e.lineno}:${e.colno})`)
+})
+
+window.addEventListener("unhandledrejection", (e) => {
+    if (!testing_mod_folder) return
+    show_mod_error_toast(String(e.reason))
+})
+
+if (mod_error_copy_btn) {
+    mod_error_copy_btn.addEventListener("click", async () => {
+        if (!last_mod_error) return
+        try {
+            await navigator.clipboard.writeText(last_mod_error)
+            mod_error_copy_btn.textContent = "copied!"
+            setTimeout(() => { mod_error_copy_btn.textContent = "copy error" }, 1500)
+        } catch {}
+    })
+}
+
+if (mod_error_close_btn && mod_error_toast) {
+    mod_error_close_btn.addEventListener("click", () => {
+        mod_error_toast.hidden = true
+    })
+}
