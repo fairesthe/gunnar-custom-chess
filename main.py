@@ -395,7 +395,7 @@ class api:
     def pick_mod_assets(self):
         if not _app_window:
             return []
-        raster_dir = get_asset_path("assets", "rasterized_pieces")
+        raster_dir = get_asset_path("assets", "pieces")
         os.makedirs(raster_dir, exist_ok=True)
         result = _app_window.create_file_dialog(
             webview.FileDialog.OPEN,

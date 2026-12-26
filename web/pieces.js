@@ -185,8 +185,8 @@ for (const item of standard_pieces) {
         id: item.id,
         name: item.name,
         sprites: {
-            w: `assets/pieces/w${item.id}.svg`,
-            b: `assets/pieces/b${item.id}.svg`,
+            w: `assets/pieces/w${item.id}.png`,
+            b: `assets/pieces/b${item.id}.png`,
         },
         get_moves: item.get_moves,
         on_select: item.on_select || null,
