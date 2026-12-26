@@ -30,18 +30,47 @@
             <h1 class="title-heading">Gunnar's Custom Chess</h1>
 
             <div class="stack">
-                <button id="title-host-btn" class="btn btn-primary" type="button">host online game</button>
+                <button id="title-host-btn" class="btn btn-primary btn-icon-row" type="button">
+                    <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="10"/>
+                        <path d="M2 12h20"/>
+                        <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+                    </svg>
+                    <span>host online game</span>
+                </button>
             </div>
 
             <div class="row-gap join-row">
                 <input id="title-join-input" class="input code-input" type="text" maxlength="8" placeholder="room code" autocomplete="off">
-                <button id="title-join-btn" class="btn" type="button">join</button>
+                <button id="title-join-btn" class="btn btn-icon-row" type="button">
+                    <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/>
+                        <polyline points="10 17 15 12 10 7"/>
+                        <line x1="15" y1="12" x2="3" y2="12"/>
+                    </svg>
+                    <span>join</span>
+                </button>
                 <span id="join-error" class="join-error" hidden>invalid room</span>
             </div>
 
             <div class="stack">
-                <button id="play-local-btn" class="btn" type="button">local sandbox</button>
-                <button id="title-mods-btn" class="btn" type="button">mods</button>
+                <button id="play-local-btn" class="btn btn-icon-row" type="button">
+                    <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="3" y="3" width="7" height="7"/>
+                        <rect x="14" y="3" width="7" height="7"/>
+                        <rect x="14" y="14" width="7" height="7"/>
+                        <rect x="3" y="14" width="7" height="7"/>
+                    </svg>
+                    <span>local sandbox</span>
+                </button>
+                <button id="title-mods-btn" class="btn btn-icon-row" type="button">
+                    <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M12 2 3 7v10l9 5 9-5V7z"/>
+                        <path d="M3 7l9 5 9-5"/>
+                        <path d="M12 22V12"/>
+                    </svg>
+                    <span>mods</span>
+                </button>
             </div>
         </div>
         <span id="title-mods-count" class="title-mods-count muted"></span>
@@ -115,7 +144,7 @@
 
             <div class="stack">
                 <span class="label">what does the mod do?</span>
-                <textarea id="create-mod-rules" class="input rules-area" rows="5" placeholder="describe custom pieces, rules, animations, or ui changes"></textarea>
+                <div id="create-mod-rules" class="input rules-area rules-rich" contenteditable="true" data-placeholder="describe custom pieces, rules, animations, or ui changes"></div>
             </div>
 
             <div class="stack">
@@ -223,6 +252,8 @@
                 <button id="active-mods-btn" class="btn btn-icon-row full-w" type="button">
                     <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <path d="M12 2 3 7v10l9 5 9-5V7z"/>
+                        <path d="M3 7l9 5 9-5"/>
+                        <path d="M12 22V12"/>
                     </svg>
                     <span id="active-mods-btn-text">mods (0)</span>
                 </button>
@@ -332,7 +363,7 @@
     </div>
 
     <div id="active-mods-modal" class="modal-backdrop" hidden>
-        <div class="modal-card">
+        <div class="card modal-card">
             <h2 class="modal-title">active mods</h2>
             <div id="active-mods-list" class="mod-sync-list"></div>
             <div class="row-gap">
@@ -370,7 +401,7 @@
         </div>
     </div>
 
-    <div id="asset-editor-modal" class="modal-backdrop" hidden>
+    <div id="asset-editor-modal" class="modal-backdrop editor-backdrop" hidden>
         <div class="card modal-card editor-card" role="dialog" aria-modal="true" aria-label="png editor">
             <h2 class="modal-title">asset editor</h2>
             <div class="row-gap editor-top-actions">
@@ -430,11 +461,16 @@
                         </svg>
                     </button>
                 </div>
-                <div class="editor-canvas-wrap">
-                    <div id="editor-canvas-stage" class="editor-canvas-stage">
-                        <canvas id="asset-canvas" class="asset-canvas" width="256" height="256"></canvas>
-                        <canvas id="editor-overlay" class="editor-overlay" width="320" height="320"></canvas>
+                <div class="editor-canvas-col">
+                    <div class="editor-canvas-viewport">
+                        <div class="editor-canvas-wrap">
+                            <div id="editor-canvas-stage" class="editor-canvas-stage">
+                                <canvas id="asset-canvas" class="asset-canvas" width="256" height="256"></canvas>
+                            </div>
+                        </div>
+                        <canvas id="editor-overlay" class="editor-overlay" width="512" height="512"></canvas>
                     </div>
+                    <button id="editor-reset-view-btn" class="editor-reset-view-btn" type="button">reset view</button>
                 </div>
                 <div class="editor-right-col">
                     <textarea id="editor-desc" class="input json-area editor-desc-tall" placeholder="describe where and how to use this asset"></textarea>

@@ -300,13 +300,14 @@ mod_api.on("game_start", () => {
 ## 6. Built-in Assets & Asset Creation
 
 Mods can reuse any asset already bundled in `web/assets/` directly by path (relative to `web/`):
-- **Pieces:** `assets/pieces/wp.svg`, `wr.svg`, `wn.svg`, `wb.svg`, `wq.svg`, `wk.svg` (and `bp.svg`–`bk.svg`)
+- **Pieces:** `assets/pieces/wp.png`, `wr.png`, `wn.png`, `wb.png`, `wq.png`, `wk.png` (and `bp.png`–`bk.png`)
 - **Sounds:** `assets/sounds/move.mp3`, `capture.mp3`, `check.mp3`, `genericnotify.mp3`, `error.mp3`
 - **Icons:** `assets/clock.svg`, `assets/default-pfp.png`, `assets/default-mod.png`
 
 If a mod needs an asset that wasn't provided:
 - Generate a clean `.svg` directly inside the mod's `assets/` folder and load it via `mod_api.asset("assets/your_piece.svg")`.
-- Or copy and modify existing `.svg` / `.png` files (for example with Python + Pillow) into the mod's `assets/` folder so the mod stays self-contained when packed with `python pack_mod.py <id>`.
+- Or copy and modify existing `.svg` / `.png` files (for example with Python + Pillow) into the mod's `assets/` folder so the mod stays self-contained when packed with `python tools/pack_mod.py <id>`.
+- Inline asset references written as `[asset: <filename>]` in the prompt refer to `assets/<filename>` inside the mod folder.
 
 ---
 
@@ -318,3 +319,24 @@ If a mod needs an asset that wasn't provided:
 - For custom multiplayer actions, call `mod_api.register_net_event("modid:event", ...)` and keep state changes deterministic.
 - Never overwrite global functions destructively unless wrapping them (save original reference first).
 - Put all CSS animations and panel styles in `mod.css` so they load cleanly alongside the app's dark theme variables (`--bg-panel`, `--bg-btn`, `--text-main`, `--text-muted`, `--accent-green`, `--border-subtle`).
+
+## HUD & Styling Guide
+
+When adding custom HUD elements (counters, currencies, cooldowns, shop panels, buttons), match the base game theme instead of inventing new colors or layouts:
+
+- **CSS tokens (from `style.css`):**
+  - Backgrounds: `var(--bg-main)`, `var(--bg-panel)`, `var(--bg-input)`, `var(--bg-btn)`, `var(--bg-btn-hover)`
+  - Text: `var(--text-main)`, `var(--text-muted)`
+  - Borders: `var(--border-subtle)`
+  - Accent: `var(--accent-green)`, `var(--accent-green-hover)`
+- **Reusable classes:** `.btn`, `.btn-primary`, `.card`, `.muted`, `.mono`, `.row-gap`, `.stack`
+- **Mounting & cleanup:** Keep custom HUD elements inside `#game-screen` (or fixed to a corner with `pointer-events: auto` and low `z-index` below modals) and reset/update them on `game_start` and `reset`.
+- **Online sync:** Never rely on local-only HUD state for shared gameplay values. Broadcast changes with `mod_api.send_event(type, payload)` and re-render both clients' HUDs inside the matching `mod_api.on(type, handler)` callback.
+
+## Game History & Rewind Rules
+
+Keep move history (`|< < > >|` navigation and rewind) clean:
+
+- **Should be recorded as a move:** Anything that changes the board (`grid`) or ends/passes a turn (moves, captures, castling, en passant, promotions, or custom piece placements/removals/swaps that consume a turn).
+- **Should NOT be recorded as a move:** UI/cosmetic actions (hover highlights, animations, sounds, opening shops/modals, selecting a piece) or non-turn previews/checks.
+- **Custom state on rewind/navigation:** If your mod tracks extra gameplay state (coins, cooldowns, charges), derive it from history or reset/resync it cleanly when the board resets or rewinds so the HUD never desyncs from the board.

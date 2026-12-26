@@ -899,6 +899,13 @@ function slugify_mod_id(val) {
 
 function render_pending_assets() {
     create_assets_list.innerHTML = ""
+    if (typeof create_mod_rules !== "undefined" && create_mod_rules) {
+        create_mod_rules.querySelectorAll("img.prompt-asset-chip").forEach((img) => {
+            const fn = img.dataset.asset
+            const src = get_asset_preview_src(fn)
+            if (src && img.src !== src) img.src = src
+        })
+    }
     if (!pending_assets.length) {
         const empty = document.createElement("span")
         empty.className = "muted"
@@ -919,6 +926,12 @@ function render_pending_assets() {
             thumb.className = "asset-row-thumb"
             thumb.src = item.data_url || `file:///${item.path.replace(/\\/g, "/")}`
             thumb.alt = item.filename
+            thumb.draggable = false
+            thumb.addEventListener("pointerdown", (e) => {
+                if (e.button !== 0) return
+                e.preventDefault()
+                start_thumb_drag(idx, thumb.src, e)
+            })
             left.appendChild(thumb)
         }
         const label = document.createElement("span")
@@ -1001,7 +1014,7 @@ function save_create_mod_session() {
             name: create_mod_name.value,
             id: create_mod_id.value,
             author: create_mod_author.value,
-            version: create_mod_version.value,
+            version: editing_mod_mode ? create_mod_version.value : create_mod_version.value,
             rules: create_mod_rules.value,
             icon_src: create_mod_icon.src,
             editing_mod_mode,
@@ -1107,7 +1120,7 @@ async function open_edit_mod(folder) {
     create_mod_id.value = tpl.id
     create_mod_id.readOnly = true
     create_mod_author.value = tpl.author || ""
-    create_mod_version.value = bump_patch_version(tpl.version)
+    create_mod_version.value = tpl.version || "1.0.0"
     create_mod_rules.value = tpl.rules || ""
     create_mod_icon.src = tpl.icon_url || "assets/default-mod.png"
     pending_assets = Array.isArray(tpl.assets) ? tpl.assets : []
@@ -1128,7 +1141,7 @@ const asset_canvas = document.getElementById("asset-canvas")
 const editor_ctx = asset_canvas.getContext("2d")
 const editor_overlay = document.getElementById("editor-overlay")
 const overlay_ctx = editor_overlay.getContext("2d")
-const overlay_pad = 32
+const overlay_pad = 128
 const editor_color = document.getElementById("editor-color")
 const editor_current_swatch = document.getElementById("editor-current-swatch")
 const editor_palette = document.getElementById("editor-palette")
@@ -1197,7 +1210,7 @@ function redraw_with_selection() {
     if (editor_sel_mode === "marquee") {
         overlay_ctx.save()
         overlay_ctx.translate(overlay_pad, overlay_pad)
-        overlay_ctx.strokeStyle = "#ffffff"
+        overlay_ctx.strokeStyle = "#111111"
         overlay_ctx.lineWidth = 1.5
         overlay_ctx.setLineDash([4, 3])
         overlay_ctx.strokeRect(editor_sel.x, editor_sel.y, editor_sel.w, editor_sel.h)
@@ -1222,7 +1235,7 @@ function redraw_with_selection() {
     overlay_ctx.translate(cx + overlay_pad, cy + overlay_pad)
     overlay_ctx.rotate(editor_sel.angle || 0)
 
-    overlay_ctx.strokeStyle = "rgba(0, 0, 0, 0.75)"
+    overlay_ctx.strokeStyle = "#ffffff"
     overlay_ctx.lineWidth = 3.5
     overlay_ctx.setLineDash([])
     overlay_ctx.strokeRect(-editor_sel.w / 2, -editor_sel.h / 2, editor_sel.w, editor_sel.h)
@@ -1311,7 +1324,7 @@ function hex_to_rgba(hex) {
     return [r, g, b, 255]
 }
 
-function smart_flood_fill(sx, sy, fill_hex, tolerance = 88) {
+function smart_flood_fill(sx, sy, fill_hex, tolerance = 24) {
     const w = asset_canvas.width
     const h = asset_canvas.height
     const ix = Math.floor(sx)
@@ -1344,7 +1357,7 @@ function smart_flood_fill(sx, sy, fill_hex, tolerance = 88) {
     const filled = new Uint8Array(w * h)
     const stack = [iy * w + ix]
     visited[iy * w + ix] = 1
-    const soft = tolerance * 1.55
+    const soft = tolerance * 1.25
 
     while (stack.length) {
         const pos = stack.pop()
@@ -1947,10 +1960,16 @@ cancel_create_mod_btn.addEventListener("click", () => {
     mods_screen.hidden = false
 })
 
-create_back_btn.addEventListener("click", () => {
+create_back_btn.addEventListener("click", async () => {
     stop_mod_watcher()
     create_mod_screen.hidden = true
     mods_screen.hidden = false
+    if (window.pywebview && window.pywebview.api && window.pywebview.api.list_mods) {
+        try {
+            installed_mods = await window.pywebview.api.list_mods()
+            render_mods_list()
+        } catch {}
+    }
 })
 
 test_created_mod_btn.addEventListener("click", () => {
@@ -2045,7 +2064,7 @@ submit_create_mod_btn.addEventListener("click", async () => {
         id: create_mod_id.value,
         author: editing_mod_mode ? create_mod_author.value : ((typeof my_profile !== "undefined" && my_profile.name) || ""),
         author_avatar: (!editing_mod_mode && typeof my_profile !== "undefined" && my_profile.avatar) ? my_profile.avatar : "",
-        version: create_mod_version.value,
+        version: editing_mod_mode ? bump_patch_version(create_mod_version.value) : create_mod_version.value,
         rules: create_mod_rules.value,
         icon_path: pending_icon_path,
         assets: pending_assets,
@@ -2152,6 +2171,7 @@ function open_active_mods_modal() {
             active_mods_list.appendChild(row)
         }
     }
+    if (typeof menu_modal !== "undefined" && menu_modal) menu_modal.hidden = true
     active_mods_modal.hidden = false
 }
 
@@ -2161,6 +2181,7 @@ if (active_mods_btn) {
 if (active_mods_close_btn && active_mods_modal) {
     active_mods_close_btn.addEventListener("click", () => {
         active_mods_modal.hidden = true
+        if (typeof menu_modal !== "undefined" && menu_modal) menu_modal.hidden = false
     })
 }
 update_active_mods_btn()
@@ -2210,7 +2231,10 @@ const copy_ai_prompt_btn = document.getElementById("copy-ai-prompt-btn")
 if (copy_ai_prompt_btn) {
     copy_ai_prompt_btn.addEventListener("click", async () => {
         const mod_id = (create_mod_id && create_mod_id.value) || last_created_folder || "<mod_id>"
-        const msg = `Re-read mods/${mod_id}/AGENTS.md — the prompt changed. Update mod.js and mod.css to match, then re-pack with python tools/pack_mod.py ${mod_id}.`
+        const has_code = mod_state_badge && mod_state_badge.classList.contains("ready")
+        const msg = has_code
+            ? `Re-read mods/${mod_id}/AGENTS.md — the prompt changed. Update mod.js and mod.css to match, then re-pack with python tools/pack_mod.py ${mod_id}.`
+            : `Read mods/${mod_id}/AGENTS.md and build this mod (mod.js and mod.css), then pack it with python tools/pack_mod.py ${mod_id}.`
         try {
             await navigator.clipboard.writeText(msg)
             const span = copy_ai_prompt_btn.querySelector("span")
@@ -2299,6 +2323,7 @@ if (mod_error_close_btn && mod_error_toast) {
 
 const editor_canvas_stage = document.getElementById("editor-canvas-stage")
 const editor_canvas_wrap = document.querySelector(".editor-canvas-wrap")
+const editor_reset_view_btn = document.getElementById("editor-reset-view-btn")
 let editor_zoom = 1
 let editor_pan_x = 0
 let editor_pan_y = 0
@@ -2307,7 +2332,29 @@ let editor_pan_start = null
 
 function apply_editor_view() {
     if (!editor_canvas_stage) return
-    editor_canvas_stage.style.transform = `translate(${editor_pan_x}px, ${editor_pan_y}px) scale(${editor_zoom})`
+    const tf = `translate(${editor_pan_x}px, ${editor_pan_y}px) scale(${editor_zoom})`
+    editor_canvas_stage.style.transform = tf
+    asset_canvas.style.imageRendering = editor_zoom > 1 ? "pixelated" : "auto"
+    const ov = document.getElementById("editor-overlay")
+    if (ov) {
+        ov.style.transformOrigin = "center center"
+        ov.style.transform = tf
+    }
+    if (editor_reset_view_btn) {
+        const off = Math.abs(editor_zoom - 1) > 0.001 || Math.abs(editor_pan_x) > 0.5 || Math.abs(editor_pan_y) > 0.5
+        editor_reset_view_btn.classList.toggle("visible", off)
+    }
+}
+
+function reset_editor_view() {
+    editor_zoom = 1
+    editor_pan_x = 0
+    editor_pan_y = 0
+    apply_editor_view()
+}
+
+if (editor_reset_view_btn) {
+    editor_reset_view_btn.addEventListener("click", reset_editor_view)
 }
 
 if (editor_canvas_wrap) {
@@ -2332,17 +2379,14 @@ if (editor_canvas_wrap) {
 
     editor_canvas_wrap.addEventListener("dblclick", (e) => {
         if (e.button !== 1) return
-        editor_zoom = 1
-        editor_pan_x = 0
-        editor_pan_y = 0
-        apply_editor_view()
+        reset_editor_view()
     })
 }
 
 window.addEventListener("mousemove", (e) => {
     if (!editor_panning || !editor_pan_start) return
-    editor_pan_x = editor_pan_start.px - (e.clientX - editor_pan_start.x)
-    editor_pan_y = editor_pan_start.py - (e.clientY - editor_pan_start.y)
+    editor_pan_x = editor_pan_start.px + (e.clientX - editor_pan_start.x)
+    editor_pan_y = editor_pan_start.py + (e.clientY - editor_pan_start.y)
     apply_editor_view()
 })
 
@@ -2352,3 +2396,182 @@ window.addEventListener("mouseup", (e) => {
         editor_pan_start = null
     }
 })
+
+if (editor_canvas_wrap) {
+    editor_canvas_wrap.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0 || asset_editor_modal.hidden || editor_tool !== "select") return
+        if (e.target === asset_canvas) return
+        const pt = get_canvas_pt(e)
+        if (editor_sel && editor_sel_mode !== "marquee") {
+            commit_selection()
+        }
+        editor_sel = { x: pt.x, y: pt.y, w: 0, h: 0 }
+        editor_sel_mode = "marquee"
+        editor_sel_drag = { start_x: pt.x, start_y: pt.y }
+        redraw_with_selection()
+    })
+}
+
+if (typeof create_mod_icon !== "undefined" && create_mod_icon) {
+    create_mod_icon.addEventListener("dragover", (e) => {
+        e.preventDefault()
+        e.dataTransfer.dropEffect = "copy"
+    })
+    create_mod_icon.addEventListener("drop", (e) => {
+        e.preventDefault()
+        const idx_str = e.dataTransfer.getData("text/plain")
+        const idx = Number(idx_str)
+        if (!Number.isInteger(idx) || !pending_assets[idx]) return
+        const item = pending_assets[idx]
+        if (item.path) {
+            pending_icon_path = item.path
+            create_mod_icon.src = item.data_url || `file:///${item.path.replace(/\\/g, "/")}`
+        } else if (item.data_url) {
+            pending_icon_path = ""
+            create_mod_icon.src = item.data_url
+        }
+    })
+}
+
+let thumb_drag_state = null
+
+function start_thumb_drag(idx, src, start_evt) {
+    const ghost = document.createElement("img")
+    ghost.src = src
+    ghost.style.position = "fixed"
+    ghost.style.width = "44px"
+    ghost.style.height = "44px"
+    ghost.style.objectFit = "contain"
+    ghost.style.pointerEvents = "none"
+    ghost.style.zIndex = "9999"
+    ghost.style.opacity = "0.9"
+    ghost.style.left = `${start_evt.clientX - 22}px`
+    ghost.style.top = `${start_evt.clientY - 22}px`
+    document.body.appendChild(ghost)
+    thumb_drag_state = { idx, ghost }
+}
+
+window.addEventListener("pointermove", (e) => {
+    if (!thumb_drag_state) return
+    thumb_drag_state.ghost.style.left = `${e.clientX - 22}px`
+    thumb_drag_state.ghost.style.top = `${e.clientY - 22}px`
+})
+
+window.addEventListener("pointerup", (e) => {
+    if (!thumb_drag_state) return
+    const { idx, ghost } = thumb_drag_state
+    thumb_drag_state = null
+    ghost.remove()
+    if (!pending_assets[idx]) return
+    const item = pending_assets[idx]
+    if (typeof create_mod_icon !== "undefined" && create_mod_icon) {
+        const r = create_mod_icon.getBoundingClientRect()
+        if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
+            if (item.path) {
+                pending_icon_path = item.path
+                create_mod_icon.src = item.data_url || `file:///${item.path.replace(/\\/g, "/")}`
+            } else if (item.data_url) {
+                pending_icon_path = ""
+                create_mod_icon.src = item.data_url
+            }
+            return
+        }
+    }
+    if (typeof create_mod_rules !== "undefined" && create_mod_rules) {
+        const tr = create_mod_rules.getBoundingClientRect()
+        if (e.clientX >= tr.left && e.clientX <= tr.right && e.clientY >= tr.top && e.clientY <= tr.bottom) {
+            const src = item.data_url || (item.path ? `file:///${item.path.replace(/\\/g, "/")}` : "")
+            const chip = build_asset_chip(item.filename, src)
+            const space = document.createTextNode(" ")
+            create_mod_rules.focus()
+            const sel = window.getSelection()
+            let range = null
+            if (document.caretRangeFromPoint) {
+                const caret = document.caretRangeFromPoint(e.clientX, e.clientY)
+                if (caret && create_mod_rules.contains(caret.startContainer)) {
+                    range = caret
+                }
+            }
+            if (range) {
+                range.deleteContents()
+                range.insertNode(space)
+                range.insertNode(chip)
+                range.setStartAfter(space)
+                range.collapse(true)
+                if (sel) {
+                    sel.removeAllRanges()
+                    sel.addRange(range)
+                }
+            } else {
+                create_mod_rules.appendChild(chip)
+                create_mod_rules.appendChild(space)
+            }
+            create_mod_rules.dispatchEvent(new Event("input", { bubbles: true }))
+        }
+    }
+})
+
+// --------------------
+// rich prompt box (inline asset chips)
+// --------------------
+
+function build_asset_chip(filename, src) {
+    const img = document.createElement("img")
+    img.className = "prompt-asset-chip"
+    img.dataset.asset = filename
+    img.src = src || ""
+    img.alt = filename
+    img.title = filename
+    return img
+}
+
+function get_asset_preview_src(filename) {
+    const found = (typeof pending_assets !== "undefined" ? pending_assets : []).find((a) => a.filename === filename)
+    if (!found) return ""
+    return found.data_url || (found.path ? `file:///${found.path.replace(/\\/g, "/")}` : "")
+}
+
+function serialize_rich_rules(el) {
+    let out = ""
+    el.childNodes.forEach((node) => {
+        if (node.nodeType === Node.TEXT_NODE) {
+            out += node.textContent
+        } else if (node.nodeType === Node.ELEMENT_NODE) {
+            if (node.dataset && node.dataset.asset) {
+                out += `[asset: ${node.dataset.asset}]`
+            } else if (node.tagName === "BR") {
+                out += "\n"
+            } else {
+                out += serialize_rich_rules(node)
+                if (node.tagName === "DIV" || node.tagName === "P") out += "\n"
+            }
+        }
+    })
+    return out
+}
+
+if (typeof create_mod_rules !== "undefined" && create_mod_rules && create_mod_rules.tagName !== "TEXTAREA") {
+    Object.defineProperty(create_mod_rules, "value", {
+        get() {
+            return serialize_rich_rules(this)
+        },
+        set(text) {
+            this.innerHTML = ""
+            const str = String(text || "")
+            const re = /\[asset:\s*([^\]]+)\]/g
+            let last = 0
+            let m
+            while ((m = re.exec(str)) !== null) {
+                if (m.index > last) {
+                    this.appendChild(document.createTextNode(str.slice(last, m.index)))
+                }
+                const fn = m[1].trim()
+                this.appendChild(build_asset_chip(fn, get_asset_preview_src(fn)))
+                last = m.index + m[0].length
+            }
+            if (last < str.length) {
+                this.appendChild(document.createTextNode(str.slice(last)))
+            }
+        },
+    })
+}

@@ -687,12 +687,15 @@ body.is-dragging * {
 }
 
 .asset-row-thumb {
-    width: 26px;
-    height: 26px;
+    width: 44px;
+    height: 44px;
     object-fit: contain;
-    border-radius: 3px;
+    border-radius: 4px;
     background: repeating-conic-gradient(#ffffff 0% 25%, #cccccc 0% 50%) 50% / 10px 10px;
     flex-shrink: 0;
+    cursor: grab;
+    -webkit-user-drag: element;
+    user-select: none;
 }
 
 .asset-row-actions {
@@ -744,11 +747,23 @@ body.is-dragging * {
     flex-shrink: 0;
 }
 
+.editor-canvas-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    margin: 16px 10px 0 0;
+}
+
+.editor-canvas-viewport {
+    position: relative;
+    width: 256px;
+    height: 256px;
+}
+
 .editor-canvas-wrap {
     position: relative;
     width: 256px;
     height: 256px;
-    margin: 16px 10px 10px 0;
     overflow: hidden;
     background: #c8c8c8;
     border: 1px solid var(--border-subtle);
@@ -759,6 +774,28 @@ body.is-dragging * {
     width: 256px;
     height: 256px;
     transform-origin: center center;
+}
+
+.editor-reset-view-btn {
+    margin-top: 6px;
+    padding: 0;
+    font-size: 11px;
+    background: transparent;
+    color: var(--accent-green-hover);
+    border: none;
+    cursor: pointer;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease;
+}
+
+.editor-reset-view-btn:hover {
+    text-decoration: underline;
+}
+
+.editor-reset-view-btn.visible {
+    opacity: 1;
+    pointer-events: auto;
 }
 
 .asset-canvas {
@@ -774,10 +811,10 @@ body.is-dragging * {
 
 .editor-overlay {
     position: absolute;
-    left: -32px;
-    top: -32px;
-    width: 320px;
-    height: 320px;
+    left: -128px;
+    top: -128px;
+    width: 512px;
+    height: 512px;
     pointer-events: none;
     z-index: 4;
 }
@@ -1646,4 +1683,34 @@ body.is-dragging * {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+.editor-backdrop {
+    align-items: flex-start;
+    padding-top: 8vh;
+}
+
+.rules-rich {
+    min-height: 110px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    overflow-y: auto;
+    line-height: 1.5;
+    outline: none;
+}
+
+.rules-rich:empty::before {
+    content: attr(data-placeholder);
+    color: var(--text-muted);
+    pointer-events: none;
+}
+
+.prompt-asset-chip {
+    display: inline-block;
+    width: 22px;
+    height: 22px;
+    object-fit: contain;
+    margin: 0 2px;
+    border-radius: 3px;
+    vertical-align: middle;
 }
