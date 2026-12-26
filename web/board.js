@@ -1221,6 +1221,10 @@ function render_history() {
 function show_game_screen() {
     host_modal.hidden = true
     menu_modal.hidden = true
+    const sync_modal = document.getElementById("mod-sync-modal")
+    if (sync_modal) sync_modal.hidden = true
+    if (typeof title_screen !== "undefined" && title_screen) title_screen.hidden = true
+    if (typeof game_screen !== "undefined" && game_screen) game_screen.hidden = false
     gameover_modal.hidden = true
     title_screen.hidden = true
     game_screen.hidden = false
@@ -2013,3 +2017,24 @@ if (!restore_session()) {
     render_history()
     update_turn_ui()
 }
+
+window.addEventListener("pointerdown", (e) => {
+    if (!pending_premove) return
+    if (e.button === 2) {
+        clear_premove()
+        return
+    }
+    const sq_el = e.target && e.target.closest ? e.target.closest(".square") : null
+    if (!sq_el) {
+        clear_premove()
+        return
+    }
+    const row = Number(sq_el.dataset.row)
+    const col = Number(sq_el.dataset.col)
+    if (
+        (pending_premove.from.row !== row || pending_premove.from.col !== col) &&
+        (pending_premove.to.row !== row || pending_premove.to.col !== col)
+    ) {
+        clear_premove()
+    }
+})
