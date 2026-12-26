@@ -615,6 +615,7 @@
                 try {
                     const info = await window.pywebview.api.check_for_update()
                     if (ver_el && info && info.local_count) {
+                        window.app_version = Number(info.local_count) || 0
                         ver_el.textContent = `v${info.local_count}`
                         ver_el.hidden = false
                     }

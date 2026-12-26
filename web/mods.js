@@ -2166,3 +2166,36 @@ update_active_mods_btn()
 if (typeof menu_btn !== "undefined" && menu_btn) {
     menu_btn.addEventListener("click", update_active_mods_btn)
 }
+
+// --------------------
+// version mismatch check
+// --------------------
+
+if (typeof register_net_event === "function") {
+    register_net_event("version_check", (payload) => {
+        const my_ver = Number(window.app_version) || 0
+        const peer_ver = Number(payload && payload.version) || 0
+        if (my_ver > 0 && peer_ver > 0 && my_ver !== peer_ver) {
+            send_net_event("version_mismatch", { host_version: my_ver, peer_version: peer_ver })
+        }
+    })
+
+    register_net_event("version_mismatch", () => {
+        const join_err = document.getElementById("join-error")
+        if (join_err) {
+            join_err.textContent = "version mismatch!"
+            join_err.hidden = false
+        }
+        if (typeof game_screen !== "undefined" && game_screen) game_screen.hidden = true
+        if (typeof title_screen !== "undefined" && title_screen) title_screen.hidden = false
+        if (typeof disconnect_net === "function") disconnect_net()
+    })
+}
+
+if (typeof on_net_status === "function") {
+    on_net_status((status) => {
+        if (status === "connected" && typeof net_state !== "undefined" && net_state.role === "guest") {
+            send_net_event("version_check", { version: Number(window.app_version) || 0 })
+        }
+    })
+}
