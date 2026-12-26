@@ -579,7 +579,19 @@ function get_mark_color(event, is_arrow) {
 
 function get_turn() {
     // even ply count means white to move, odd means black
+    if (!Array.isArray(history) || history.length === 0) return "w"
     return (history.length - 1) % 2 === 0 ? "w" : "b"
+}
+
+function ensure_valid_turn_state() {
+    if (!Array.isArray(history) || history.length === 0) {
+        history = [{ grid: clone_grid(grid), last_move: null, move: null }]
+        history_index = 0
+        return
+    }
+    if (!Number.isInteger(history_index) || history_index < 0 || history_index >= history.length) {
+        history_index = history.length - 1
+    }
 }
 
 function can_pick_up(piece) {
@@ -594,8 +606,9 @@ function can_pick_up(piece) {
 }
 
 function update_turn_ui() {
+    ensure_valid_turn_state()
     const my_color = net_state.status === "connected" ? net_state.color : "w"
-    const turn = get_turn()
+    const turn = get_turn() === "b" ? "b" : "w"
     const online = net_state.status === "connected"
     self_name.classList.toggle("waiting", online && turn !== my_color)
     opp_name.classList.toggle("waiting", online && turn === my_color)
@@ -2011,17 +2024,16 @@ window.addEventListener("pointerdown", (e) => {
         clear_premove()
         return
     }
-    const sq_el = e.target && e.target.closest ? e.target.closest(".square") : null
+    const el = document.elementFromPoint(e.clientX, e.clientY)
+    const sq_el = el && el.closest ? el.closest(".square") : null
     if (!sq_el) {
         clear_premove()
         return
     }
     const row = Number(sq_el.dataset.row)
     const col = Number(sq_el.dataset.col)
-    if (
-        (pending_premove.from.row !== row || pending_premove.from.col !== col) &&
-        (pending_premove.to.row !== row || pending_premove.to.col !== col)
-    ) {
+    // keep the premove only if starting a new drag from its origin square
+    if (pending_premove.from.row !== row || pending_premove.from.col !== col) {
         clear_premove()
     }
-})
+}, { capture: true })
