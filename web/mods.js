@@ -60,8 +60,9 @@ function save_enabled_mods() {
         localStorage.setItem("cc_enabled_mods", JSON.stringify(enabled_mod_ids))
     } catch {}
     if (window.pywebview && window.pywebview.api && window.pywebview.api.save_user_state) {
-        window.pywebview.api.save_user_state({ enabled_mods: enabled_mod_ids })
+        return window.pywebview.api.save_user_state({ enabled_mods: enabled_mod_ids })
     }
+    return Promise.resolve()
 }
 
 function get_enabled_mod_sigs() {
@@ -199,7 +200,7 @@ async function fetch_and_load_mods() {
     try {
         if (window.pywebview.api.get_save_state) {
             const s = await window.pywebview.api.get_save_state()
-            if (s && Array.isArray(s.enabled_mods) && s.enabled_mods.length) {
+            if (s && Array.isArray(s.enabled_mods)) {
                 enabled_mod_ids = s.enabled_mods
             }
         }
@@ -549,13 +550,13 @@ function render_mods_list() {
             check.className = `mod-check${is_on ? " checked" : ""}`
             check.title = is_on ? "disable mod" : "enable mod"
             check.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`
-            check.addEventListener("click", () => {
+            check.addEventListener("click", async () => {
                 if (enabled_mod_ids.includes(mod.id)) {
                     enabled_mod_ids = enabled_mod_ids.filter((id) => id !== mod.id)
                 } else {
                     enabled_mod_ids.push(mod.id)
                 }
-                save_enabled_mods()
+                await save_enabled_mods()
                 check.classList.toggle("checked", enabled_mod_ids.includes(mod.id))
                 try {
                     sessionStorage.setItem("cc_open_mods", "1")
@@ -1543,6 +1544,7 @@ window.addEventListener("pointerdown", (e) => {
 })
 
 asset_canvas.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return
     const pt = get_canvas_pt(e)
 
     if (editor_tool === "fill") {
@@ -2290,3 +2292,63 @@ if (mod_error_close_btn && mod_error_toast) {
         mod_error_toast.hidden = true
     })
 }
+
+// --------------------
+// canvas zoom and pan (ctrl+scroll and m3 drag)
+// --------------------
+
+const editor_canvas_stage = document.getElementById("editor-canvas-stage")
+const editor_canvas_wrap = document.querySelector(".editor-canvas-wrap")
+let editor_zoom = 1
+let editor_pan_x = 0
+let editor_pan_y = 0
+let editor_panning = false
+let editor_pan_start = null
+
+function apply_editor_view() {
+    if (!editor_canvas_stage) return
+    editor_canvas_stage.style.transform = `translate(${editor_pan_x}px, ${editor_pan_y}px) scale(${editor_zoom})`
+}
+
+if (editor_canvas_wrap) {
+    editor_canvas_wrap.addEventListener("wheel", (e) => {
+        if (!e.ctrlKey) return
+        e.preventDefault()
+        const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15
+        editor_zoom = Math.max(0.5, Math.min(8, editor_zoom * factor))
+        apply_editor_view()
+    }, { passive: false })
+
+    editor_canvas_wrap.addEventListener("contextmenu", (e) => {
+        e.preventDefault()
+    })
+
+    editor_canvas_wrap.addEventListener("mousedown", (e) => {
+        if (e.button !== 1 && e.button !== 2) return
+        e.preventDefault()
+        editor_panning = true
+        editor_pan_start = { x: e.clientX, y: e.clientY, px: editor_pan_x, py: editor_pan_y }
+    })
+
+    editor_canvas_wrap.addEventListener("dblclick", (e) => {
+        if (e.button !== 1) return
+        editor_zoom = 1
+        editor_pan_x = 0
+        editor_pan_y = 0
+        apply_editor_view()
+    })
+}
+
+window.addEventListener("mousemove", (e) => {
+    if (!editor_panning || !editor_pan_start) return
+    editor_pan_x = editor_pan_start.px - (e.clientX - editor_pan_start.x)
+    editor_pan_y = editor_pan_start.py - (e.clientY - editor_pan_start.y)
+    apply_editor_view()
+})
+
+window.addEventListener("mouseup", (e) => {
+    if (e.button === 1 || e.button === 2) {
+        editor_panning = false
+        editor_pan_start = null
+    }
+})

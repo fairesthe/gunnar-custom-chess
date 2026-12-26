@@ -749,13 +749,23 @@ body.is-dragging * {
     width: 256px;
     height: 256px;
     margin: 16px 10px 10px 0;
+    overflow: hidden;
+    background: #c8c8c8;
+    border: 1px solid var(--border-subtle);
+}
+
+.editor-canvas-stage {
+    position: relative;
+    width: 256px;
+    height: 256px;
+    transform-origin: center center;
 }
 
 .asset-canvas {
     width: 256px;
     height: 256px;
     border-radius: 0;
-    border: 1px solid var(--border-subtle);
+    border: 1px solid #888;
     cursor: crosshair;
     background: repeating-conic-gradient(#ffffff 0% 25%, #cccccc 0% 50%) 50% / 16px 16px;
     touch-action: none;

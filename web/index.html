@@ -431,8 +431,10 @@
                     </button>
                 </div>
                 <div class="editor-canvas-wrap">
-                    <canvas id="asset-canvas" class="asset-canvas" width="256" height="256"></canvas>
-                    <canvas id="editor-overlay" class="editor-overlay" width="320" height="320"></canvas>
+                    <div id="editor-canvas-stage" class="editor-canvas-stage">
+                        <canvas id="asset-canvas" class="asset-canvas" width="256" height="256"></canvas>
+                        <canvas id="editor-overlay" class="editor-overlay" width="320" height="320"></canvas>
+                    </div>
                 </div>
                 <div class="editor-right-col">
                     <textarea id="editor-desc" class="input json-area editor-desc-tall" placeholder="describe where and how to use this asset"></textarea>
@@ -451,7 +453,7 @@
                     <label class="custom-color-btn" title="pick any custom color">
                         <span class="custom-color-ring"></span>
                         <span>custom</span>
-                        <input id="editor-color" type="color" value="#f0eeeb">
+                        <input id="editor-color" type="color" value="#000000">
                     </label>
                 </div>
                 <div id="editor-palette" class="editor-palette"></div>
