@@ -480,6 +480,7 @@ register_net_event("mod_sync_request", async () => {
     }
     send_net_event("mod_sync_done", {})
     mod_sync_modal.hidden = true
+    if (typeof show_game_screen === "function") show_game_screen()
 })
 
 register_net_event("mod_sync_start", (payload) => {
