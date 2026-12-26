@@ -14,12 +14,12 @@
     --accent-green: #587046;
     --accent-green-hover: #647f50;
 
-    --wood-light: #9e8a72;
-    --wood-dark: #544032;
-    --wood-frame: #2b2019;
-    --wood-frame-edge: #1b140f;
+    --wood-light: #eeeed2;
+    --wood-dark: #769656;
+    --wood-frame: #262421;
+    --wood-frame-edge: #1f1d1a;
 
-    --highlight-last: rgba(255, 255, 51, 0.36);
+    --highlight-last: rgba(255, 255, 51, 0.45);
     --highlight-select: rgba(255, 212, 82, 0.48);
 
     --mark-red: rgba(235, 97, 80, 0.72);
@@ -378,6 +378,15 @@ body.is-dragging * {
     position: fixed;
     bottom: 16px;
     left: 20px;
+    font-size: 13px;
+    pointer-events: none;
+}
+
+.title-version {
+    position: fixed;
+    bottom: 16px;
+    left: 50%;
+    transform: translateX(-50%);
     font-size: 13px;
     pointer-events: none;
 }
@@ -1262,6 +1271,7 @@ body.is-dragging * {
 
 .square.last-move::before,
 .square.sq-premove::before,
+.square.in-check::before,
 .square.selected::before,
 .square.mark-red::after,
 .square.mark-orange::after,

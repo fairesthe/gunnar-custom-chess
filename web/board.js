@@ -584,10 +584,10 @@ function get_turn() {
 
 function can_pick_up(piece) {
     if (!piece || game_over || paused) return false
+    if (in_online_game && net_state.status !== "connected") return false
     if (net_state.status === "connected") {
         if (history_index !== history.length - 1) return false
         if (piece.color !== net_state.color) return false
-        if (get_turn() !== net_state.color) return false
     }
 
     return true

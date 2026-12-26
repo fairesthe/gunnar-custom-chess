@@ -2,6 +2,7 @@ import base64
 import ctypes
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -978,11 +979,40 @@ _cached_update = {"available": False}
 _update_checked = False
 
 
+def fetch_github_commit_count(sha=GITHUB_BRANCH, timeout=8):
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/commits?sha={sha}&per_page=1"
+    req = urllib.request.Request(url, headers={"User-Agent": "gunnar-custom-chess"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            link = resp.headers.get("Link", "")
+            m = re.search(r'[?&]page=(\d+)>;\s*rel="last"', link)
+            if m:
+                return int(m.group(1))
+            data = json.loads(resp.read().decode("utf-8"))
+            return len(data) if isinstance(data, list) else 0
+    except Exception:
+        return 0
+
+
+def get_local_commit_count():
+    if can_use_git():
+        res = run_git("rev-list", "--count", "HEAD")
+        if res and res.returncode == 0 and res.stdout.strip().isdigit():
+            return int(res.stdout.strip())
+    local_sha = read_local_version()
+    if local_sha:
+        return fetch_github_commit_count(local_sha)
+    return 0
+
+
 def start_update_check_bg():
     import threading
     def worker():
         global _cached_update, _update_checked
-        _cached_update = check_for_update_any()
+        info = check_for_update_any()
+        if isinstance(info, dict):
+            info["local_count"] = get_local_commit_count()
+        _cached_update = info
         _update_checked = True
     threading.Thread(target=worker, daemon=True).start()
 

@@ -787,11 +787,17 @@ function process_next_asset_in_queue() {
 
 asset_modal_rmbg_btn.addEventListener("click", async () => {
     if (!current_naming_asset || !window.pywebview || !window.pywebview.api.remove_image_bg) return
+    asset_modal_rmbg_btn.disabled = true
     asset_modal_rmbg_btn.textContent = "removing..."
+    const slow_timer = setTimeout(() => {
+        asset_modal_rmbg_btn.textContent = "downloading model..."
+    }, 1500)
     const res = await window.pywebview.api.remove_image_bg({
         path: current_naming_asset.path || "",
         data_url: current_naming_asset.data_url || "",
     })
+    clearTimeout(slow_timer)
+    asset_modal_rmbg_btn.disabled = false
     if (res && res.ok && res.data_url) {
         current_naming_asset.data_url = res.data_url
         current_naming_asset.ext = ".png"
@@ -1820,10 +1826,16 @@ editor_clear_btn.addEventListener("click", () => {
 editor_rmbg_btn.addEventListener("click", async () => {
     if (!window.pywebview || !window.pywebview.api.remove_image_bg) return
     editor_rmbg_btn.disabled = true
+    const orig_html = editor_rmbg_btn.innerHTML
+    editor_rmbg_btn.textContent = "removing..."
+    const slow_timer = setTimeout(() => {
+        editor_rmbg_btn.textContent = "downloading model..."
+    }, 1500)
 
     if (editor_sel && editor_sel.img && editor_sel_mode !== "marquee") {
         const sel_data_url = editor_sel.img.toDataURL("image/png")
         const res = await window.pywebview.api.remove_image_bg({ data_url: sel_data_url })
+        clearTimeout(slow_timer)
         if (res && res.ok && res.data_url) {
             const img = await new Promise((resolve, reject) => {
                 const i = new Image()
@@ -1838,6 +1850,7 @@ editor_rmbg_btn.addEventListener("click", async () => {
             editor_sel.img = next_lift
             redraw_with_selection()
         }
+        editor_rmbg_btn.innerHTML = orig_html
         editor_rmbg_btn.disabled = false
         return
     }
@@ -1845,9 +1858,11 @@ editor_rmbg_btn.addEventListener("click", async () => {
     push_editor_undo()
     const data_url = asset_canvas.toDataURL("image/png")
     const res = await window.pywebview.api.remove_image_bg({ data_url })
+    clearTimeout(slow_timer)
     if (res && res.ok && res.data_url) {
         await load_data_url_to_canvas(res.data_url)
     }
+    editor_rmbg_btn.innerHTML = orig_html
     editor_rmbg_btn.disabled = false
 })
 
