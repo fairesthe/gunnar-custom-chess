@@ -955,6 +955,8 @@ function reset_board(is_remote = false) {
     if (typeof back_to_mod_btn !== "undefined" && back_to_mod_btn) {
         back_to_mod_btn.hidden = true
     }
+    const back_hint = document.getElementById("back-to-mod-hint")
+    if (back_hint) back_hint.hidden = true
     grid = build_start_position()
     selected = null
     last_move = null

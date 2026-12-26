@@ -129,6 +129,8 @@ function run_mod_test(mod_id) {
     const found = installed_mods.find((m) => m.id === mod_id)
     testing_mod_folder = found ? found.folder : mod_id
     if (back_to_mod_btn) back_to_mod_btn.hidden = false
+    const back_hint = document.getElementById("back-to-mod-hint")
+    if (back_hint) back_hint.hidden = false
     title_screen.hidden = true
     mods_screen.hidden = true
     create_mod_screen.hidden = true
@@ -2573,5 +2575,92 @@ if (typeof create_mod_rules !== "undefined" && create_mod_rules && create_mod_ru
                 this.appendChild(document.createTextNode(str.slice(last)))
             }
         },
+    })
+}
+
+// --------------------
+// two-way mod sync (latest version wins)
+// --------------------
+
+function compare_mod_versions(a, b) {
+    const pa = String(a || "0").split(".").map((n) => parseInt(n, 10) || 0)
+    const pb = String(b || "0").split(".").map((n) => parseInt(n, 10) || 0)
+    const len = Math.max(pa.length, pb.length)
+    for (let i = 0; i < len; i++) {
+        const na = pa[i] || 0
+        const nb = pb[i] || 0
+        if (na !== nb) return na > nb ? 1 : -1
+    }
+    return 0
+}
+
+function get_enabled_mod_manifest() {
+    return installed_mods
+        .filter((m) => m.has_code && enabled_mod_ids.includes(m.id))
+        .map((m) => ({ id: m.id, version: m.version || "1.0.0", folder: m.folder }))
+}
+
+let union_rx_buffers = {}
+let union_rx_meta = {}
+
+if (typeof register_net_event === "function") {
+    register_net_event("mod_union_hello", async (payload) => {
+        if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.pack_mod_base64) return
+        const peer_mods = Array.isArray(payload && payload.mods) ? payload.mods : []
+        const peer_map = new Map(peer_mods.map((m) => [m.id, m.version || "0"]))
+        const to_send = get_enabled_mod_manifest().filter((m) => {
+            if (!peer_map.has(m.id)) return true
+            return compare_mod_versions(m.version, peer_map.get(m.id)) > 0
+        })
+        if (!to_send.length) return
+        for (const m of to_send) {
+            const packed = await window.pywebview.api.pack_mod_base64(m.folder)
+            if (!packed || !packed.ok) continue
+            const total_chunks = Math.max(1, Math.ceil(packed.b64.length / chunk_size))
+            for (let i = 0; i < total_chunks; i++) {
+                const slice = packed.b64.slice(i * chunk_size, (i + 1) * chunk_size)
+                send_net_event("mod_union_chunk", {
+                    id: packed.id,
+                    name: packed.name,
+                    version: packed.version,
+                    chunk_idx: i,
+                    total_chunks,
+                    data: slice,
+                })
+                await new Promise((r) => setTimeout(r, 8))
+            }
+        }
+        send_net_event("mod_union_done", {})
+    })
+
+    register_net_event("mod_union_chunk", (payload) => {
+        if (!payload || !payload.id) return
+        if (!union_rx_buffers[payload.id]) {
+            union_rx_buffers[payload.id] = new Array(payload.total_chunks)
+            union_rx_meta[payload.id] = { name: payload.name, version: payload.version }
+        }
+        union_rx_buffers[payload.id][payload.chunk_idx] = payload.data || ""
+    })
+
+    register_net_event("mod_union_done", async () => {
+        if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.install_temp_mod) return
+        for (const [mod_id, parts] of Object.entries(union_rx_buffers)) {
+            const b64 = parts.join("")
+            await window.pywebview.api.install_temp_mod(b64, mod_id)
+        }
+        union_rx_buffers = {}
+        union_rx_meta = {}
+        if (window.pywebview.api.list_temp_mods) {
+            temp_mods_loaded = await window.pywebview.api.list_temp_mods()
+            if (typeof update_active_mods_btn === "function") update_active_mods_btn()
+        }
+    })
+}
+
+if (typeof on_net_status === "function") {
+    on_net_status((status) => {
+        if (status === "connected") {
+            send_net_event("mod_union_hello", { mods: get_enabled_mod_manifest() })
+        }
     })
 }
