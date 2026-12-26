@@ -1650,14 +1650,12 @@ net_state.on_status = (status, detail, state) => {
     } else if (status === "connected") {
         hide_join_error()
         in_online_game = true
-        stop_disconnect_timer()
-    } else if (status === "connected") {
         flipped = state.color === "b"
-        const sync_modal = document.getElementById("mod-sync-modal")
-        if (!sync_modal || sync_modal.hidden) {
-            show_game_screen()
-        }
+        stop_disconnect_timer()
     } else if (status === "error") {
+        if ((detail === "peer-unavailable" || detail === "unavailable-id") && typeof handle_rejoin_retry === "function" && handle_rejoin_retry()) {
+            return
+        }
         if (detail === "peer-unavailable" || detail === "enter code") {
             show_join_error("invalid room")
         }
@@ -1675,8 +1673,7 @@ register_net_event("_on_connected", () => {
 
 register_net_event("_on_host_connected", () => {
     start_clock(selected_tc_min)
-    const mods = typeof get_enabled_mod_sigs === "function" ? get_enabled_mod_sigs() : []
-    send_net_event("sync", { history, time_control_min: selected_tc_min, mods })
+    send_net_event("sync", { history, time_control_min: selected_tc_min })
 })
 
 register_net_event("profile", (payload) => {
@@ -1688,16 +1685,6 @@ register_net_event("profile", (payload) => {
 })
 
 register_net_event("sync", (payload) => {
-    if (typeof mods_match === "function" && Array.isArray(payload.mods) && !mods_match(payload.mods)) {
-        if (typeof handle_mod_mismatch === "function") {
-            handle_mod_mismatch(payload)
-            return
-        }
-        disconnect_net()
-        show_title_screen()
-        show_join_error("incompatible mods")
-        return
-    }
     if (!Array.isArray(payload.history) || !payload.history.length) return
     history = payload.history.map((snap) => ({
         grid: clone_grid(snap.grid),

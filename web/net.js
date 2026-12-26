@@ -11,6 +11,11 @@ const ice_servers = [
 
 // custom game events can plug in here via register_net_event
 const net_handlers = {}
+const net_status_listeners = []
+
+function on_net_status(fn) {
+    if (typeof fn === "function") net_status_listeners.push(fn)
+}
 
 const net_state = {
     peer: null,
@@ -32,6 +37,9 @@ function set_net_status(status, detail = "") {
     net_state.status = status
     if (typeof net_state.on_status === "function") {
         net_state.on_status(status, detail, net_state)
+    }
+    for (const fn of net_status_listeners) {
+        try { fn(status, detail, net_state) } catch {}
     }
 }
 

@@ -12,9 +12,47 @@ let installed_mods = []
 let enabled_mod_ids = load_enabled_mods()
 let using_temp_mods = false
 let temp_mods_loaded = []
+let active_merged_mods = []
+
+function compare_mod_versions(a, b) {
+    const pa = String(a || "0").split(".").map((n) => parseInt(n, 10) || 0)
+    const pb = String(b || "0").split(".").map((n) => parseInt(n, 10) || 0)
+    const len = Math.max(pa.length, pb.length)
+    for (let i = 0; i < len; i++) {
+        const na = pa[i] || 0
+        const nb = pb[i] || 0
+        if (na !== nb) return na > nb ? 1 : -1
+    }
+    return 0
+}
+
+function get_effective_mods() {
+    const by_id = new Map()
+    for (const m of installed_mods) {
+        if (!m.has_code || !enabled_mod_ids.includes(m.id)) continue
+        by_id.set(m.id, { ...m, is_temp: false, _from_temp: false })
+    }
+    for (const tm of temp_mods_loaded) {
+        const prev = by_id.get(tm.id)
+        if (!prev || compare_mod_versions(tm.version, prev.version) >= 0) {
+            by_id.set(tm.id, { ...tm, is_temp: true, _from_temp: true })
+        }
+    }
+    return Array.from(by_id.values())
+}
+
+function get_effective_mod_manifest() {
+    return get_effective_mods().map((m) => ({
+        id: m.id,
+        name: m.name || m.id,
+        version: m.version || "1.0.0",
+        folder: m.folder,
+        is_temp: Boolean(m.is_temp),
+    }))
+}
 
 function get_active_mod_list() {
-    return using_temp_mods ? temp_mods_loaded : installed_mods.filter((m) => m.has_code && enabled_mod_ids.includes(m.id))
+    return active_merged_mods.length ? active_merged_mods : get_effective_mods()
 }
 
 function exit_temp_mods_if_active() {
@@ -212,15 +250,18 @@ async function fetch_and_load_mods() {
         installed_mods = []
     }
 
-    let mods_to_load = installed_mods.filter((m) => enabled_mod_ids.includes(m.id))
-    let read_entry_fn = window.pywebview.api.read_mod_entry.bind(window.pywebview.api)
+    const read_local_fn = window.pywebview.api.read_mod_entry.bind(window.pywebview.api)
+    const read_temp_fn = window.pywebview.api.read_temp_mod_entry
+        ? window.pywebview.api.read_temp_mod_entry.bind(window.pywebview.api)
+        : read_local_fn
 
     if (temp_rejoin && window.pywebview.api.list_temp_mods) {
         using_temp_mods = true
         temp_mods_loaded = await window.pywebview.api.list_temp_mods()
-        mods_to_load = temp_mods_loaded
-        read_entry_fn = window.pywebview.api.read_temp_mod_entry.bind(window.pywebview.api)
     }
+
+    const mods_to_load = get_effective_mods()
+    active_merged_mods = mods_to_load
 
     for (const mod of mods_to_load) {
         if (mod.css_url) {
@@ -232,7 +273,8 @@ async function fetch_and_load_mods() {
         }
 
         try {
-            const code = await read_entry_fn(mod.folder, mod.entry)
+            const reader = mod._from_temp ? read_temp_fn : read_local_fn
+            const code = await reader(mod.folder, mod.entry)
             if (!code) continue
             const mod_api = {
                 id: mod.id,
@@ -339,10 +381,25 @@ async function fetch_and_load_mods() {
     emit_mod_event("mods_loaded", { mods: installed_mods })
 
     if (temp_rejoin && temp_rejoin.code) {
-        title_screen.hidden = true
+        title_screen.hidden = false
+        game_screen.hidden = true
         mods_screen.hidden = true
         create_mod_screen.hidden = true
-        join_game(temp_rejoin.code)
+        if (typeof update_active_mods_btn === "function") update_active_mods_btn()
+        show_sync_waiting(
+            temp_rejoin.role === "host" ? "reopening room" : "rejoining room",
+            `reconnecting to ${temp_rejoin.code}...`
+        )
+        if (temp_rejoin.role === "host") {
+            if (typeof temp_rejoin.tc_min === "number") {
+                selected_tc_min = temp_rejoin.tc_min
+            }
+            begin_rejoin("host", temp_rejoin.code)
+        } else {
+            begin_rejoin("guest", temp_rejoin.code)
+        }
+    } else if (typeof update_active_mods_btn === "function") {
+        update_active_mods_btn()
     }
 }
 
@@ -362,7 +419,79 @@ const mod_sync_cancel_btn = document.getElementById("mod-sync-cancel-btn")
 const mod_sync_accept_btn = document.getElementById("mod-sync-accept-btn")
 
 const chunk_size = 48 * 1024
-let incoming_sync = null
+let rejoin_target_code = ""
+let rejoin_target_role = ""
+let rejoin_retries_left = 0
+let rejoin_retry_timer = null
+let sync_state = create_empty_sync_state()
+
+function create_empty_sync_state() {
+    return {
+        hello_received: false,
+        peer_accepted: false,
+        sending_started: false,
+        to_send: [],
+        need_from_peer: [],
+        rx_buffers: {},
+        rx_total_bytes: 0,
+        rx_received_bytes: 0,
+        rx_total_mods: 0,
+        rx_done: false,
+        tx_done: false,
+        sent_ready: false,
+        peer_ready: false,
+        downloaded_any: false,
+        finished: false,
+    }
+}
+
+function clear_rejoin_retry() {
+    if (rejoin_retry_timer) {
+        clearTimeout(rejoin_retry_timer)
+        rejoin_retry_timer = null
+    }
+    rejoin_target_code = ""
+    rejoin_target_role = ""
+    rejoin_retries_left = 0
+}
+
+function begin_rejoin(role, code) {
+    clear_rejoin_retry()
+    rejoin_target_role = role
+    rejoin_target_code = code
+    rejoin_retries_left = 8
+    if (role === "host") {
+        host_game(code)
+    } else {
+        join_game(code)
+    }
+}
+
+function handle_rejoin_retry() {
+    if (!rejoin_target_code || rejoin_retries_left <= 0) {
+        clear_rejoin_retry()
+        return false
+    }
+    rejoin_retries_left -= 1
+    show_sync_waiting(
+        rejoin_target_role === "host" ? "reopening room" : "rejoining room",
+        rejoin_target_role === "host"
+            ? `reopening ${rejoin_target_code}...`
+            : `waiting for host (${rejoin_target_code})...`
+    )
+    const role = rejoin_target_role
+    const code = rejoin_target_code
+    rejoin_retry_timer = setTimeout(() => {
+        rejoin_retry_timer = null
+        if (!rejoin_target_code) return
+        if (role === "host") {
+            host_game(code)
+        } else {
+            join_game(code)
+        }
+    }, 1000)
+    return true
+}
 
 function format_bytes(b) {
     if (b < 1024) return `${b} B`
@@ -370,88 +499,107 @@ function format_bytes(b) {
     return `${(b / (1024 * 1024)).toFixed(1)} MB`
 }
 
-function handle_mod_mismatch(payload) {
-    const sigs = Array.isArray(payload.mods) ? payload.mods : []
+function show_sync_waiting(title, desc) {
+    mod_sync_title.textContent = title
+    mod_sync_desc.textContent = desc
     mod_sync_list.innerHTML = ""
-    if (!sigs.length) {
+    mod_sync_progress_wrap.hidden = true
+    mod_sync_buttons.hidden = true
+    mod_sync_modal.hidden = false
+    if (typeof game_screen !== "undefined" && game_screen) game_screen.hidden = true
+    if (typeof title_screen !== "undefined" && title_screen) title_screen.hidden = false
+}
+
+function show_sync_prompt(need_mods) {
+    mod_sync_list.innerHTML = ""
+    for (const m of need_mods) {
         const row = document.createElement("div")
         row.className = "mod-sync-item"
-        row.textContent = "vanilla (no mods)"
+        row.textContent = `${m.id}@${m.version}`
         mod_sync_list.appendChild(row)
-    } else {
-        for (const sig of sigs) {
-            const row = document.createElement("div")
-            row.className = "mod-sync-item"
-            row.textContent = sig
-            mod_sync_list.appendChild(row)
-        }
     }
-
-    mod_sync_title.textContent = "host mods required"
-    mod_sync_desc.textContent = "download temporarily for this game only?"
+    mod_sync_title.textContent = "mods required to sync"
+    mod_sync_desc.textContent = "download missing or newer mods temporarily for this game?"
     mod_sync_progress_wrap.hidden = true
     mod_sync_buttons.hidden = false
     mod_sync_accept_btn.disabled = false
     mod_sync_modal.hidden = false
-    if (typeof game_screen !== "undefined" && game_screen) {
-        game_screen.hidden = true
-    }
-    if (typeof title_screen !== "undefined" && title_screen) {
-        title_screen.hidden = false
+    if (typeof game_screen !== "undefined" && game_screen) game_screen.hidden = true
+    if (typeof title_screen !== "undefined" && title_screen) title_screen.hidden = false
+}
+
+function maybe_send_sync_ready() {
+    if (sync_state.rx_done && sync_state.tx_done && !sync_state.sent_ready) {
+        sync_state.sent_ready = true
+        send_net_event("mod_sync_ready", {})
     }
 }
 
-mod_sync_cancel_btn.addEventListener("click", () => {
-    mod_sync_modal.hidden = true
-    incoming_sync = null
-    disconnect_net()
-    show_title_screen()
-})
+function check_union_complete() {
+    maybe_send_sync_ready()
+    if (!sync_state.rx_done || !sync_state.tx_done || !sync_state.peer_ready) return
+    if (sync_state.finished) return
+    sync_state.finished = true
 
-mod_sync_accept_btn.addEventListener("click", () => {
-    mod_sync_title.textContent = "syncing mods"
-    mod_sync_desc.textContent = "downloading temporary mod bundle"
-    mod_sync_buttons.hidden = true
-    mod_sync_progress_wrap.hidden = false
-    mod_sync_progress_bar.style.width = "0%"
-    mod_sync_progress_text.textContent = "0%"
-    incoming_sync = {
-        total_bytes: 0,
-        received_bytes: 0,
-        total_mods: 0,
-        completed_mods: 0,
-        buffers: {},
-        meta: {},
+    if (sync_state.downloaded_any) {
+        const code = net_state.code
+        const role = net_state.role
+        const tc_min = typeof selected_tc_min === "number" ? selected_tc_min : 0
+        try {
+            sessionStorage.setItem("cc_temp_rejoin", JSON.stringify({ code, role, tc_min }))
+        } catch {}
+        show_sync_waiting("syncing mods", "reloading with synced mods...")
+        setTimeout(() => window.location.reload(), 150)
+        return
     }
-    send_net_event("mod_sync_request", {})
-})
 
-register_net_event("mod_sync_request", async () => {
-    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.pack_mod_base64) return
-    const active = installed_mods.filter((m) => m.has_code && enabled_mod_ids.includes(m.id))
+    if (sync_state.to_send.length > 0) {
+        // peer downloaded our mods and is reloading so keep waiting until they reconnect
+        show_sync_waiting("syncing mods", "waiting for opponent to reload...")
+        return
+    }
+
+    mod_sync_modal.hidden = true
+    if (typeof show_game_screen === "function") {
+        show_game_screen()
+    }
+}
+
+async function maybe_start_sending_mods() {
+    if (!sync_state.hello_received || !sync_state.peer_accepted || sync_state.sending_started) return
+    if (!sync_state.to_send.length) {
+        sync_state.tx_done = true
+        check_union_complete()
+        return
+    }
+    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.pack_mod_base64) {
+        sync_state.tx_done = true
+        send_net_event("mod_sync_done", {})
+        check_union_complete()
+        return
+    }
+
+    sync_state.sending_started = true
     const bundles = []
     let total_bytes = 0
-    for (const mod of active) {
-        const packed = await window.pywebview.api.pack_mod_base64(mod.folder)
+    for (const m of sync_state.to_send) {
+        const packed = await window.pywebview.api.pack_mod_base64(m.folder)
         if (packed && packed.ok) {
             bundles.push(packed)
             total_bytes += packed.b64.length
         }
     }
 
-    mod_sync_title.textContent = "syncing mods"
-    mod_sync_desc.textContent = `opponent is downloading ${bundles.length} mod(s)...`
-    mod_sync_list.innerHTML = ""
-    mod_sync_buttons.hidden = true
-    mod_sync_progress_wrap.hidden = false
-    mod_sync_progress_bar.style.width = "0%"
-    mod_sync_progress_text.textContent = "0%"
-    mod_sync_modal.hidden = false
-    if (typeof game_screen !== "undefined" && game_screen) {
-        game_screen.hidden = true
-    }
-    if (typeof title_screen !== "undefined" && title_screen) {
-        title_screen.hidden = false
+    const show_tx_bar = sync_state.need_from_peer.length === 0
+    if (show_tx_bar) {
+        mod_sync_title.textContent = "syncing mods"
+        mod_sync_desc.textContent = `opponent is downloading ${bundles.length} mod(s)...`
+        mod_sync_list.innerHTML = ""
+        mod_sync_buttons.hidden = true
+        mod_sync_progress_wrap.hidden = false
+        mod_sync_progress_bar.style.width = "0%"
+        mod_sync_progress_text.textContent = "0%"
+        mod_sync_modal.hidden = false
     }
 
     send_net_event("mod_sync_start", { total_bytes, total_mods: bundles.length })
@@ -471,53 +619,159 @@ register_net_event("mod_sync_request", async () => {
                 data: slice,
             })
             sent_bytes += slice.length
-            const pct = Math.min(100, Math.round((sent_bytes / safe_total) * 100))
-            mod_sync_progress_bar.style.width = `${pct}%`
-            mod_sync_progress_text.textContent = `${pct}%`
+            if (show_tx_bar) {
+                const pct = Math.min(100, Math.round((sent_bytes / safe_total) * 100))
+                mod_sync_progress_bar.style.width = `${pct}%`
+                mod_sync_progress_text.textContent = `${pct}%`
+            }
             // brief yield keeps ui and webrtc buffer responsive
             await new Promise((r) => setTimeout(r, 8))
         }
     }
     send_net_event("mod_sync_done", {})
+    sync_state.tx_done = true
+    check_union_complete()
+}
+
+mod_sync_cancel_btn.addEventListener("click", () => {
+    clear_rejoin_retry()
     mod_sync_modal.hidden = true
-    if (typeof show_game_screen === "function") show_game_screen()
+    sync_state = create_empty_sync_state()
+    disconnect_net()
+    show_title_screen()
+})
+
+mod_sync_accept_btn.addEventListener("click", () => {
+    mod_sync_title.textContent = "syncing mods"
+    mod_sync_desc.textContent = "downloading temporary mod bundle..."
+    mod_sync_buttons.hidden = true
+    mod_sync_progress_wrap.hidden = false
+    mod_sync_progress_bar.style.width = "0%"
+    mod_sync_progress_text.textContent = "0%"
+    send_net_event("mod_sync_accept", {})
+})
+
+register_net_event("version_mismatch", () => {
+    clear_rejoin_retry()
+    mod_sync_modal.hidden = true
+    sync_state = create_empty_sync_state()
+    disconnect_net()
+    show_title_screen()
+    if (typeof show_join_error === "function") {
+        show_join_error("version mismatch!")
+    } else {
+        const join_err = document.getElementById("join-error")
+        if (join_err) {
+            join_err.textContent = "version mismatch!"
+            join_err.hidden = false
+        }
+    }
+})
+
+register_net_event("mod_sync_hello", (payload) => {
+    const my_ver = Number(window.app_version) || 0
+    const peer_ver = Number(payload && payload.app_version) || 0
+    if (my_ver > 0 && peer_ver > 0 && my_ver !== peer_ver) {
+        send_net_event("version_mismatch", { host_version: my_ver, peer_version: peer_ver })
+        clear_rejoin_retry()
+        mod_sync_modal.hidden = true
+        sync_state = create_empty_sync_state()
+        if (net_state.role === "guest") {
+            disconnect_net()
+            show_title_screen()
+            if (typeof show_join_error === "function") {
+                show_join_error("version mismatch!")
+            }
+        }
+        return
+    }
+
+    const mine = get_effective_mod_manifest()
+    const peer_mods = Array.isArray(payload && payload.mods) ? payload.mods : []
+    const mine_map = new Map(mine.map((m) => [m.id, m.version || "0"]))
+    const peer_map = new Map(peer_mods.map((m) => [m.id, m.version || "0"]))
+
+    // latest version wins on id conflicts
+    const need_from_peer = peer_mods.filter((m) => {
+        if (!mine_map.has(m.id)) return true
+        return compare_mod_versions(m.version, mine_map.get(m.id)) > 0
+    })
+    const to_send = mine.filter((m) => {
+        if (!peer_map.has(m.id)) return true
+        return compare_mod_versions(m.version, peer_map.get(m.id)) > 0
+    })
+
+    sync_state.hello_received = true
+    sync_state.need_from_peer = need_from_peer
+    sync_state.to_send = to_send
+    if (!to_send.length) sync_state.tx_done = true
+    if (!need_from_peer.length) sync_state.rx_done = true
+
+    if (need_from_peer.length > 0) {
+        show_sync_prompt(need_from_peer)
+    } else if (to_send.length > 0) {
+        show_sync_waiting("syncing mods", `waiting for opponent to accept ${to_send.length} mod(s)...`)
+    }
+
+    maybe_start_sending_mods()
+    check_union_complete()
+})
+
+register_net_event("mod_sync_accept", () => {
+    sync_state.peer_accepted = true
+    maybe_start_sending_mods()
 })
 
 register_net_event("mod_sync_start", (payload) => {
-    if (!incoming_sync) return
-    incoming_sync.total_bytes = Math.max(1, Number(payload.total_bytes) || 1)
-    incoming_sync.total_mods = Number(payload.total_mods) || 0
-    mod_sync_desc.textContent = `downloading ${incoming_sync.total_mods} mod(s) (${format_bytes(incoming_sync.total_bytes * 0.75)})`
+    sync_state.rx_total_bytes = Math.max(1, Number(payload.total_bytes) || 1)
+    sync_state.rx_total_mods = Number(payload.total_mods) || 0
+    mod_sync_desc.textContent = `downloading ${sync_state.rx_total_mods} mod(s) (${format_bytes(sync_state.rx_total_bytes * 0.75)})`
 })
 
 register_net_event("mod_sync_chunk", (payload) => {
-    if (!incoming_sync || !payload.id) return
-    if (!incoming_sync.buffers[payload.id]) {
-        incoming_sync.buffers[payload.id] = new Array(payload.total_chunks)
-        incoming_sync.meta[payload.id] = { name: payload.name, version: payload.version }
+    if (!payload || !payload.id) return
+    if (!sync_state.rx_buffers[payload.id]) {
+        sync_state.rx_buffers[payload.id] = new Array(payload.total_chunks)
     }
-    incoming_sync.buffers[payload.id][payload.chunk_idx] = payload.data || ""
-    incoming_sync.received_bytes += (payload.data || "").length
-    const pct = Math.min(100, Math.round((incoming_sync.received_bytes / incoming_sync.total_bytes) * 100))
+    sync_state.rx_buffers[payload.id][payload.chunk_idx] = payload.data || ""
+    sync_state.rx_received_bytes += (payload.data || "").length
+    const pct = Math.min(100, Math.round((sync_state.rx_received_bytes / Math.max(1, sync_state.rx_total_bytes)) * 100))
     mod_sync_progress_bar.style.width = `${pct}%`
     mod_sync_progress_text.textContent = `${pct}%`
 })
 
 register_net_event("mod_sync_done", async () => {
-    if (!incoming_sync || !window.pywebview || !window.pywebview.api) return
-    mod_sync_desc.textContent = "installing temporarily..."
-    await window.pywebview.api.clear_temp_mods()
-    for (const [mod_id, parts] of Object.entries(incoming_sync.buffers)) {
-        const b64 = parts.join("")
-        await window.pywebview.api.install_temp_mod(b64, mod_id)
+    const entries = Object.entries(sync_state.rx_buffers)
+    if (entries.length && window.pywebview && window.pywebview.api && window.pywebview.api.install_temp_mod) {
+        mod_sync_desc.textContent = "installing temporarily..."
+        for (const [mod_id, parts] of entries) {
+            const b64 = parts.join("")
+            await window.pywebview.api.install_temp_mod(b64, mod_id)
+        }
+        sync_state.downloaded_any = true
     }
-    const rejoin_code = net_state.code
-    incoming_sync = null
-    try {
-        sessionStorage.setItem("cc_temp_rejoin", JSON.stringify({ code: rejoin_code }))
-    } catch {}
-    window.location.reload()
+    sync_state.rx_buffers = {}
+    sync_state.rx_done = true
+    check_union_complete()
 })
+
+register_net_event("mod_sync_ready", () => {
+    sync_state.peer_ready = true
+    check_union_complete()
+})
+
+if (typeof on_net_status === "function") {
+    on_net_status((status) => {
+        if (status === "connected") {
+            clear_rejoin_retry()
+            sync_state = create_empty_sync_state()
+            send_net_event("mod_sync_hello", {
+                app_version: Number(window.app_version) || 0,
+                mods: get_effective_mod_manifest(),
+            })
+        }
+    })
+}
 
 const title_mods_count = document.getElementById("title-mods-count")
 
@@ -2110,18 +2364,7 @@ const active_mods_list = document.getElementById("active-mods-list")
 const active_mods_close_btn = document.getElementById("active-mods-close-btn")
 
 function get_active_game_mods() {
-    const out = []
-    for (const m of installed_mods) {
-        if (m.has_code && enabled_mod_ids.includes(m.id)) {
-            out.push({ ...m, is_temp: false })
-        }
-    }
-    if (typeof loaded_temp_mods !== "undefined" && Array.isArray(loaded_temp_mods)) {
-        for (const tm of loaded_temp_mods) {
-            out.push({ ...tm, is_temp: true })
-        }
-    }
-    return out
+    return get_effective_mods()
 }
 
 function update_active_mods_btn() {
@@ -2191,39 +2434,6 @@ update_active_mods_btn()
 
 if (typeof menu_btn !== "undefined" && menu_btn) {
     menu_btn.addEventListener("click", update_active_mods_btn)
-}
-
-// --------------------
-// version mismatch check
-// --------------------
-
-if (typeof register_net_event === "function") {
-    register_net_event("version_check", (payload) => {
-        const my_ver = Number(window.app_version) || 0
-        const peer_ver = Number(payload && payload.version) || 0
-        if (my_ver > 0 && peer_ver > 0 && my_ver !== peer_ver) {
-            send_net_event("version_mismatch", { host_version: my_ver, peer_version: peer_ver })
-        }
-    })
-
-    register_net_event("version_mismatch", () => {
-        const join_err = document.getElementById("join-error")
-        if (join_err) {
-            join_err.textContent = "version mismatch!"
-            join_err.hidden = false
-        }
-        if (typeof game_screen !== "undefined" && game_screen) game_screen.hidden = true
-        if (typeof title_screen !== "undefined" && title_screen) title_screen.hidden = false
-        if (typeof disconnect_net === "function") disconnect_net()
-    })
-}
-
-if (typeof on_net_status === "function") {
-    on_net_status((status) => {
-        if (status === "connected" && typeof net_state !== "undefined" && net_state.role === "guest") {
-            send_net_event("version_check", { version: Number(window.app_version) || 0 })
-        }
-    })
 }
 
 // --------------------
@@ -2576,125 +2786,5 @@ if (typeof create_mod_rules !== "undefined" && create_mod_rules && create_mod_ru
                 this.appendChild(document.createTextNode(str.slice(last)))
             }
         },
-    })
-}
-
-// --------------------
-// two-way mod sync (latest version wins)
-// --------------------
-
-function compare_mod_versions(a, b) {
-    const pa = String(a || "0").split(".").map((n) => parseInt(n, 10) || 0)
-    const pb = String(b || "0").split(".").map((n) => parseInt(n, 10) || 0)
-    const len = Math.max(pa.length, pb.length)
-    for (let i = 0; i < len; i++) {
-        const na = pa[i] || 0
-        const nb = pb[i] || 0
-        if (na !== nb) return na > nb ? 1 : -1
-    }
-    return 0
-}
-
-function get_enabled_mod_manifest() {
-    return installed_mods
-        .filter((m) => m.has_code && enabled_mod_ids.includes(m.id))
-        .map((m) => ({ id: m.id, version: m.version || "1.0.0", folder: m.folder }))
-}
-
-let union_rx_buffers = {}
-let union_rx_meta = {}
-let union_local_sent = false
-let union_peer_done = false
-
-function try_finish_union_sync() {
-    if (!union_local_sent || !union_peer_done) return
-    if (mod_sync_modal) mod_sync_modal.hidden = true
-    if (typeof show_game_screen === "function") {
-        show_game_screen()
-    } else {
-        if (typeof title_screen !== "undefined" && title_screen) title_screen.hidden = true
-        if (typeof game_screen !== "undefined" && game_screen) game_screen.hidden = false
-    }
-}
-
-if (typeof register_net_event === "function") {
-    register_net_event("mod_union_hello", async (payload) => {
-        if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.pack_mod_base64) {
-            union_local_sent = true
-            send_net_event("mod_union_done", {})
-            try_finish_union_sync()
-            return
-        }
-        const peer_mods = Array.isArray(payload && payload.mods) ? payload.mods : []
-        const peer_map = new Map(peer_mods.map((m) => [m.id, m.version || "0"]))
-        const to_send = get_enabled_mod_manifest().filter((m) => {
-            if (!peer_map.has(m.id)) return true
-            return compare_mod_versions(m.version, peer_map.get(m.id)) > 0
-        })
-        if (to_send.length && mod_sync_modal) {
-            mod_sync_title.textContent = "syncing mods"
-            mod_sync_desc.textContent = `sending ${to_send.length} mod(s)...`
-            mod_sync_buttons.hidden = true
-            mod_sync_progress_wrap.hidden = false
-            mod_sync_modal.hidden = false
-        }
-        for (const m of to_send) {
-            const packed = await window.pywebview.api.pack_mod_base64(m.folder)
-            if (!packed || !packed.ok) continue
-            const total_chunks = Math.max(1, Math.ceil(packed.b64.length / chunk_size))
-            for (let i = 0; i < total_chunks; i++) {
-                const slice = packed.b64.slice(i * chunk_size, (i + 1) * chunk_size)
-                send_net_event("mod_union_chunk", {
-                    id: packed.id,
-                    name: packed.name,
-                    version: packed.version,
-                    chunk_idx: i,
-                    total_chunks,
-                    data: slice,
-                })
-                await new Promise((r) => setTimeout(r, 8))
-            }
-        }
-        union_local_sent = true
-        send_net_event("mod_union_done", {})
-        try_finish_union_sync()
-    })
-
-    register_net_event("mod_union_chunk", (payload) => {
-        if (!payload || !payload.id) return
-        if (!union_rx_buffers[payload.id]) {
-            union_rx_buffers[payload.id] = new Array(payload.total_chunks)
-            union_rx_meta[payload.id] = { name: payload.name, version: payload.version }
-        }
-        union_rx_buffers[payload.id][payload.chunk_idx] = payload.data || ""
-    })
-
-    register_net_event("mod_union_done", async () => {
-        if (window.pywebview && window.pywebview.api && window.pywebview.api.install_temp_mod) {
-            for (const [mod_id, parts] of Object.entries(union_rx_buffers)) {
-                const b64 = parts.join("")
-                await window.pywebview.api.install_temp_mod(b64, mod_id)
-            }
-            union_rx_buffers = {}
-            union_rx_meta = {}
-            if (window.pywebview.api.list_temp_mods) {
-                temp_mods_loaded = await window.pywebview.api.list_temp_mods()
-                if (typeof update_active_mods_btn === "function") update_active_mods_btn()
-            }
-        }
-        union_peer_done = true
-        try_finish_union_sync()
-    })
-}
-
-if (typeof on_net_status === "function") {
-    on_net_status((status) => {
-        if (status === "connected") {
-            union_rx_buffers = {}
-            union_rx_meta = {}
-            union_local_sent = false
-            union_peer_done = false
-            send_net_event("mod_union_hello", { mods: get_enabled_mod_manifest() })
-        }
     })
 }

@@ -326,6 +326,8 @@ class api:
         import io
         safe = os.path.basename(str(folder))
         mod_dir = os.path.normpath(os.path.join(MODS_DIR, safe))
+        if not os.path.isfile(os.path.join(mod_dir, "mod.json")):
+            mod_dir = os.path.normpath(os.path.join(MODS_TEMP_DIR, safe))
         manifest_path = os.path.join(mod_dir, "mod.json")
         if not os.path.isdir(mod_dir) or not os.path.isfile(manifest_path):
             return {"ok": False, "error": "mod not found"}
