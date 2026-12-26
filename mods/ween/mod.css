@@ -1,0 +1,23 @@
+/* ween mod styles */
+
+.ween-sparkle {
+    position: absolute;
+    width: 12.5%;
+    height: 12.5%;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(245, 198, 68, 0.85), rgba(245, 198, 68, 0.2) 55%, transparent 72%);
+    pointer-events: none;
+    z-index: 12;
+    animation: ween-pop 400ms ease-out forwards;
+}
+
+@keyframes ween-pop {
+    from {
+        transform: scale(0.45);
+        opacity: 1;
+    }
+    to {
+        transform: scale(1.9);
+        opacity: 0;
+    }
+}

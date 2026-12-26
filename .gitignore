@@ -1,0 +1,24 @@
+# python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+env/
+
+# local app state and saves
+save.json
+save.lock
+
+# generated / downloaded runtime files
+models/
+mods_temp/
+dist/
+*.log
+
+# os / editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

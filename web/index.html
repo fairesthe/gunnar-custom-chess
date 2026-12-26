@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gunnar's Custom Chess</title>
+    <link rel="icon" type="image/svg+xml" href="assets/pieces/wp.svg">
+    <link rel="stylesheet" href="style.css">
+    <script>
+        try {
+            if (sessionStorage.getItem("cc_open_mods")) {
+                document.documentElement.classList.add("mods-preload")
+            }
+        } catch {}
+    </script>
+</head>
+<body>
+    <section id="title-screen" class="screen-center">
+        <div class="profile-setup">
+            <div class="avatar-col">
+                <img id="title-avatar" class="avatar avatar-md" src="assets/default-pfp.png" alt="profile">
+                <button id="avatar-btn" class="avatar-change-btn" type="button">change</button>
+            </div>
+            <input id="avatar-input" type="file" accept="image/*" hidden>
+            <input id="name-input" class="input name-input" type="text" maxlength="16" placeholder="chess00" autocomplete="off">
+        </div>
+
+        <div class="title-card">
+            <img class="title-icon" src="assets/pieces/wp.svg" alt="pawn">
+            <h1 class="title-heading">Gunnar's Custom Chess</h1>
+
+            <div class="stack">
+                <button id="title-host-btn" class="btn btn-primary" type="button">host online game</button>
+            </div>
+
+            <div class="row-gap join-row">
+                <input id="title-join-input" class="input code-input" type="text" maxlength="8" placeholder="room code" autocomplete="off">
+                <button id="title-join-btn" class="btn" type="button">join</button>
+                <span id="join-error" class="join-error" hidden>invalid room</span>
+            </div>
+
+            <div class="stack">
+                <button id="play-local-btn" class="btn" type="button">local sandbox</button>
+                <button id="title-mods-btn" class="btn" type="button">mods</button>
+            </div>
+        </div>
+        <span id="title-mods-count" class="title-mods-count muted"></span>
+    </section>
+
+    <section id="mods-screen" class="mods-screen" hidden>
+        <button id="mods-close-btn" class="btn btn-icon-row back-top-left" type="button">
+            <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m15 18-6-6 6-6"/>
+            </svg>
+            <span>back</span>
+        </button>
+
+        <div class="mods-header">
+            <h1 class="title-heading">mods</h1>
+            <div class="row-gap mods-actions">
+                <button id="install-mod-btn" class="btn btn-primary full-w" type="button">install mod</button>
+                <button id="create-mod-btn" class="btn full-w" type="button">create mod</button>
+            </div>
+        </div>
+
+        <div class="mods-body">
+            <div id="mods-list" class="mods-list"></div>
+        </div>
+    </section>
+
+    <section id="create-mod-screen" class="mods-screen" hidden>
+        <button id="create-back-btn" class="btn btn-icon-row back-top-left" type="button">
+            <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m15 18-6-6 6-6"/>
+            </svg>
+            <span>back</span>
+        </button>
+
+        <div class="mods-header">
+            <div class="mods-title-row">
+                <h1 class="title-heading">mod designer</h1>
+                <span id="mod-state-badge" class="mod-state-badge template" hidden>template - no mod code</span>
+            </div>
+            <button id="test-created-mod-btn" class="btn btn-primary btn-icon-row" type="button" hidden>
+                <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polygon points="6 4 20 12 6 20 6 4"/>
+                </svg>
+                <span>test in sandbox</span>
+            </button>
+        </div>
+
+        <div class="create-mod-form">
+            <div class="create-top-row">
+                <div class="avatar-col">
+                    <img id="create-mod-icon" class="avatar avatar-md" src="assets/default-mod.png" alt="mod icon">
+                    <button id="pick-mod-icon-btn" class="avatar-change-btn" type="button">change</button>
+                </div>
+                <div class="stack">
+                    <div class="row-gap">
+                        <input id="create-mod-name" class="input full-w" type="text" maxlength="40" placeholder="mod name" autocomplete="off">
+                        <input id="create-mod-version" class="input mono version-input" type="text" maxlength="12" value="1.0.0" placeholder="1.0.0" autocomplete="off">
+                    </div>
+                    <input id="create-mod-id" type="hidden">
+                    <input id="create-mod-author" type="hidden">
+                </div>
+            </div>
+
+            <div class="stack">
+                <span class="label">what does the mod do?</span>
+                <textarea id="create-mod-rules" class="input rules-area" rows="5" placeholder="describe custom pieces, rules, animations, or ui changes"></textarea>
+            </div>
+
+            <div class="stack">
+                <div class="create-assets-head">
+                    <span class="label">assets</span>
+                    <div class="row-gap" style="width: auto;">
+                        <button id="draw-asset-btn" class="btn mod-btn" type="button">draw asset</button>
+                        <button id="pick-mod-assets-btn" class="btn mod-btn" type="button">add assets</button>
+                    </div>
+                </div>
+                <div id="asset-drop-zone" class="asset-drop-zone">
+                    <span class="muted">drag and drop images or sounds here</span>
+                </div>
+                <div id="create-assets-list" class="create-assets-list"></div>
+            </div>
+
+            <div class="row-gap">
+                <button id="cancel-create-mod-btn" class="btn full-w" type="button" hidden>cancel</button>
+                <button id="submit-create-mod-btn" class="btn btn-primary full-w" type="button">create mod template</button>
+            </div>
+            <div id="create-mod-result" class="create-result" hidden>
+                <span id="create-result-text" class="mono muted"></span>
+                <div id="open-ide-row" class="row-gap"></div>
+                <ol id="create-steps" class="create-steps muted">
+                    <li>click an IDE above to open your mod folder</li>
+                    <li>ask the AI agent to build the mod (it reads <code>AGENTS.md</code>)</li>
+                </ol>
+            </div>
+        </div>
+    </section>
+
+    <div id="host-modal" class="modal-backdrop" hidden>
+        <div class="card modal-card" role="dialog" aria-modal="true" aria-labelledby="host-modal-title">
+            <h2 id="host-modal-title" class="modal-title">host game</h2>
+            <p class="subtitle">share this room code with a friend</p>
+
+            <div class="time-control-box">
+                <span class="label">time control</span>
+                <div class="tc-options">
+                    <button class="btn tc-btn active" type="button" data-min="0">No limit</button>
+                    <button class="btn tc-btn" type="button" data-min="20">20 min</button>
+                    <button class="btn tc-btn" type="button" data-min="custom">custom</button>
+                </div>
+                <div id="tc-custom-row" class="row-gap" hidden>
+                    <input id="tc-custom-input" class="input full-w mono" type="number" min="1" max="180" value="10" placeholder="minutes">
+                </div>
+            </div>
+
+            <div class="code-box">
+                <span id="host-code-text" class="code-text">----</span>
+                <button id="copy-code-btn" class="btn btn-primary" type="button">copy</button>
+            </div>
+
+            <button id="cancel-host-btn" class="btn full-w" type="button">cancel</button>
+            <p class="muted" style="font-size: 13px;">waiting for opponent...</p>
+        </div>
+    </div>
+
+    <div id="menu-modal" class="modal-backdrop" hidden>
+        <div class="card modal-card menu-card" role="dialog" aria-modal="true" aria-label="game menu">
+            <h2 class="modal-title">menu</h2>
+            <div class="stack">
+                <button id="menu-close-btn" class="btn btn-primary btn-icon-row full-w" type="button">
+                    <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M18 6 6 18"/>
+                        <path d="m6 6 12 12"/>
+                    </svg>
+                    <span>close menu</span>
+                </button>
+                <button id="resign-btn" class="btn btn-icon-row full-w" type="button">
+                    <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M5 3v18"/>
+                        <path d="M5 4h11l-2 4 2 4H5"/>
+                    </svg>
+                    <span>resign</span>
+                </button>
+                <button id="offer-draw-btn" class="btn btn-icon-row full-w" type="button">
+                    <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M5 9h14"/>
+                        <path d="M5 15h14"/>
+                    </svg>
+                    <span>offer draw</span>
+                </button>
+                <button id="open-actions-btn" class="btn btn-icon-row full-w" type="button">
+                    <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M4 6h10"/>
+                        <path d="M18 6h2"/>
+                        <circle cx="16" cy="6" r="2"/>
+                        <path d="M4 12h4"/>
+                        <path d="M12 12h8"/>
+                        <circle cx="10" cy="12" r="2"/>
+                        <path d="M4 18h12"/>
+                        <path d="M20 18h0"/>
+                        <circle cx="18" cy="18" r="2"/>
+                    </svg>
+                    <span>game actions</span>
+                </button>
+                <button id="menu-title-btn" class="btn btn-icon-row full-w" type="button">
+                    <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="m3 10 9-7 9 7"/>
+                        <path d="M5 9.5V20h14V9.5"/>
+                        <path d="M9.5 20v-6h5v6"/>
+                    </svg>
+                    <span>return to title screen</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <div id="actions-modal" class="modal-backdrop" hidden>
+        <div class="card modal-card menu-card" role="dialog" aria-modal="true" aria-label="game actions">
+            <h2 class="modal-title">game actions</h2>
+            <div id="actions-code-box" class="code-box" hidden>
+                <span id="actions-code-text" class="code-text">----</span>
+                <button id="actions-copy-btn" class="btn btn-primary" type="button">copy</button>
+            </div>
+            <div class="stack">
+                <button id="rewind-btn" class="btn btn-icon-row" type="button">
+                    <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M9 14 4 9l5-5"/>
+                        <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>
+                    </svg>
+                    <span>rewind move</span>
+                </button>
+                <button id="reset-btn" class="btn btn-icon-row" type="button">
+                    <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
+                        <path d="M3 3v5h5"/>
+                    </svg>
+                    <span>reset game</span>
+                </button>
+                <button id="pause-btn" class="btn btn-icon-row" type="button">
+                    <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="6" y="4" width="4" height="16" rx="1"/>
+                        <rect x="14" y="4" width="4" height="16" rx="1"/>
+                    </svg>
+                    <span>pause game</span>
+                </button>
+                <div class="row-gap">
+                    <button id="export-btn" class="btn btn-icon-row full-w" type="button">
+                        <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M12 3v12"/>
+                            <path d="m7 8 5-5 5 5"/>
+                            <path d="M5 17v2a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-2"/>
+                        </svg>
+                        <span>export</span>
+                    </button>
+                    <button id="import-btn" class="btn btn-icon-row full-w" type="button">
+                        <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M12 15V3"/>
+                            <path d="m7 10 5 5 5-5"/>
+                            <path d="M5 17v2a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-2"/>
+                        </svg>
+                        <span>import</span>
+                    </button>
+                </div>
+            </div>
+            <button id="actions-back-btn" class="btn btn-primary btn-icon-row full-w" type="button">
+                <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="m15 18-6-6 6-6"/>
+                </svg>
+                <span>back</span>
+            </button>
+        </div>
+    </div>
+
+    <div id="json-modal" class="modal-backdrop" hidden>
+        <div class="card modal-card" role="dialog" aria-modal="true" aria-labelledby="json-modal-title">
+            <h2 id="json-modal-title" class="modal-title">export game</h2>
+            <textarea id="json-textarea" class="input json-area mono" rows="6" placeholder="paste exported json here"></textarea>
+            <div class="row-gap">
+                <button id="json-close-btn" class="btn full-w" type="button">close</button>
+                <button id="json-action-btn" class="btn btn-primary full-w" type="button">copy</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="mod-sync-modal" class="modal-backdrop" hidden>
+        <div class="card modal-card menu-card" role="dialog" aria-modal="true" aria-labelledby="mod-sync-title">
+            <h2 id="mod-sync-title" class="modal-title">host mods required</h2>
+            <p id="mod-sync-desc" class="subtitle">this game uses temporary mods</p>
+            <div id="mod-sync-list" class="mod-sync-list"></div>
+            <div id="mod-sync-progress-wrap" class="sync-progress-wrap" hidden>
+                <div class="sync-progress-track">
+                    <div id="mod-sync-progress-bar" class="sync-progress-bar"></div>
+                </div>
+                <span id="mod-sync-progress-text" class="mono muted" style="font-size: 12px;">0%</span>
+            </div>
+            <div id="mod-sync-buttons" class="row-gap full-w">
+                <button id="mod-sync-cancel-btn" class="btn full-w" type="button">cancel</button>
+                <button id="mod-sync-accept-btn" class="btn btn-primary full-w" type="button">accept &amp; play</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="draw-modal" class="modal-backdrop" hidden>
+        <div class="card modal-card menu-card" role="dialog" aria-modal="true" aria-label="draw offer">
+            <h2 class="modal-title">draw offered</h2>
+            <p class="subtitle">opponent offered a draw</p>
+            <div class="row-gap">
+                <button id="draw-decline-btn" class="btn full-w" type="button">decline</button>
+                <button id="draw-accept-btn" class="btn btn-primary full-w" type="button">accept</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="asset-editor-modal" class="modal-backdrop" hidden>
+        <div class="card modal-card editor-card" role="dialog" aria-modal="true" aria-label="png editor">
+            <h2 class="modal-title">asset editor</h2>
+            <div class="row-gap editor-top-actions">
+                <button id="editor-undo-btn" class="btn btn-icon-row editor-action-btn" type="button">
+                    <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M9 14 4 9l5-5"/>
+                        <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>
+                    </svg>
+                    <span>undo</span>
+                </button>
+                <button id="editor-clear-btn" class="btn btn-icon-row editor-action-btn" type="button">
+                    <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M3 6h18"/>
+                        <path d="M8 6V4h8v2"/>
+                        <path d="M19 6l-1 14H6L5 6"/>
+                    </svg>
+                    <span>clear</span>
+                </button>
+                <button id="editor-rmbg-btn" class="btn btn-icon-row editor-action-btn" type="button">
+                    <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="m15 4-1 3-3 1 3 1 1 3 1-3 3-1-3-1-1-3z"/>
+                        <path d="M3 21 15 9"/>
+                        <path d="m19 14-.5 1.5L17 16l1.5.5L19 18l.5-1.5L21 16l-1.5-.5L19 14z"/>
+                    </svg>
+                    <span>remove bg</span>
+                </button>
+            </div>
+            <div class="editor-main-row">
+                <div class="editor-toolbar">
+                    <button id="editor-brush-btn" class="btn editor-icon-btn tool-active" type="button" title="brush" aria-label="brush">
+                        <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>
+                            <path d="m15 5 4 4"/>
+                        </svg>
+                    </button>
+                    <button id="editor-erase-btn" class="btn editor-icon-btn" type="button" title="erase" aria-label="erase">
+                        <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/>
+                            <path d="M22 21H7"/>
+                            <path d="m5 11 9 9"/>
+                        </svg>
+                    </button>
+                    <button id="editor-fill-btn" class="btn editor-icon-btn" type="button" title="paint bucket" aria-label="paint bucket">
+                        <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="m19 11-8-8-8.6 8.6a2 2 0 0 0 0 2.8l5.2 5.2c.8.8 2 .8 2.8 0L19 11Z"/>
+                            <path d="m5 2 5 5"/>
+                            <path d="M2 13h15"/>
+                            <path d="M22 20a2 2 0 1 1-4 0c0-1.6 1.7-2.4 2-4 .3 1.6 2 2.4 2 4Z"/>
+                        </svg>
+                    </button>
+                    <button id="editor-select-btn" class="btn editor-icon-btn" type="button" title="move, resize, rotate" aria-label="select">
+                        <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M4 9V4h5"/>
+                            <path d="M15 4h5v5"/>
+                            <path d="M20 15v5h-5"/>
+                            <path d="M9 20H4v-5"/>
+                        </svg>
+                    </button>
+                </div>
+                <div class="editor-canvas-wrap">
+                    <canvas id="asset-canvas" class="asset-canvas" width="256" height="256"></canvas>
+                    <canvas id="editor-overlay" class="editor-overlay" width="320" height="320"></canvas>
+                </div>
+                <div class="editor-right-col">
+                    <textarea id="editor-desc" class="input json-area editor-desc-tall" placeholder="describe where and how to use this asset"></textarea>
+                </div>
+            </div>
+            <div class="editor-size-row editor-collapsible">
+                <div class="editor-size-preview-wrap" title="brush size preview">
+                    <span id="editor-size-dot" class="editor-size-dot"></span>
+                </div>
+                <input id="editor-size" class="editor-size" type="range" min="1" max="36" value="8" title="brush size">
+                <span id="editor-size-label" class="mono muted editor-size-label">8px</span>
+            </div>
+            <div class="editor-color-row editor-collapsible">
+                <div class="editor-current-col">
+                    <div id="editor-current-swatch" class="editor-current-swatch" title="current color"></div>
+                    <label class="custom-color-btn" title="pick any custom color">
+                        <span class="custom-color-ring"></span>
+                        <span>custom</span>
+                        <input id="editor-color" type="color" value="#f0eeeb">
+                    </label>
+                </div>
+                <div id="editor-palette" class="editor-palette"></div>
+            </div>
+            <div class="row-gap full-w">
+                <button id="editor-cancel-btn" class="btn btn-icon-row full-w" type="button">
+                    <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M18 6 6 18"/>
+                        <path d="m6 6 12 12"/>
+                    </svg>
+                    <span>cancel</span>
+                </button>
+                <button id="editor-save-btn" class="btn btn-primary btn-icon-row full-w" type="button">
+                    <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="20 6 9 17 4 12"/>
+                    </svg>
+                    <span>save</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <div id="asset-name-modal" class="modal-backdrop" hidden>
+        <div class="card modal-card menu-card" role="dialog" aria-modal="true" aria-label="describe asset">
+            <h2 class="modal-title">describe this asset</h2>
+            <p class="subtitle">tell the AI exactly where and how to use it</p>
+            <img id="asset-name-preview" class="asset-preview-img" alt="asset preview" hidden>
+            <textarea id="asset-name-input" class="input json-area" rows="3" placeholder="e.g. white wizard piece sprite"></textarea>
+            <button id="asset-modal-rmbg-btn" class="btn full-w" type="button" hidden>remove image bg</button>
+            <div class="row-gap full-w">
+                <button id="asset-name-cancel-btn" class="btn full-w" type="button">cancel</button>
+                <button id="asset-name-save-btn" class="btn btn-primary full-w" type="button">save</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="confirm-modal" class="modal-backdrop" hidden>
+        <div class="card modal-card menu-card" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+            <h2 id="confirm-title" class="modal-title">are you sure?</h2>
+            <p id="confirm-msg" class="subtitle"></p>
+            <div class="row-gap">
+                <button id="confirm-cancel-btn" class="btn full-w" type="button">cancel</button>
+                <button id="confirm-ok-btn" class="btn btn-primary full-w" type="button">yes</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="gameover-modal" class="modal-backdrop" hidden>
+        <div class="card modal-card menu-card" role="dialog" aria-modal="true" aria-labelledby="gameover-title">
+            <img id="gameover-avatar" class="avatar avatar-lg" src="assets/default-pfp.png" alt="winner" hidden>
+            <h2 id="gameover-title" class="modal-title">game over</h2>
+            <p id="gameover-reason" class="subtitle" hidden></p>
+            <button id="gameover-title-btn" class="btn btn-primary full-w" type="button">back to title screen</button>
+        </div>
+    </div>
+
+    <div id="promo-modal" class="modal-backdrop" hidden>
+        <div class="card modal-card menu-card" role="dialog" aria-modal="true" aria-label="choose promotion">
+            <h2 class="modal-title">promote pawn</h2>
+            <div id="promo-choices" class="promo-choices"></div>
+        </div>
+    </div>
+
+    <main id="game-screen" class="app" hidden>
+        <button id="back-to-mod-btn" class="btn btn-icon-row back-top-left" type="button" hidden>
+            <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m15 18-6-6 6-6"/>
+            </svg>
+            <span>back to mods</span>
+        </button>
+
+        <div class="board-column">
+            <div id="opp-bar" class="player-bar">
+                <div class="player-row">
+                    <img id="opp-avatar" class="avatar avatar-sm" src="assets/default-pfp.png" alt="opponent">
+                    <div class="player-meta">
+                        <span id="opp-name" class="player-name">opponent</span>
+                        <div id="opp-captured" class="captured-row"></div>
+                    </div>
+                </div>
+                <div class="player-right">
+                    <div id="disconnect-banner" class="disconnect-banner mono" hidden></div>
+                    <div id="opp-clock" class="clock mono" hidden>
+                        <svg class="clock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <circle cx="12" cy="12" r="9"/>
+                            <path d="M12 7v5l3 2"/>
+                        </svg>
+                        <span id="opp-clock-text">00:00</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="board-shell">
+                <div class="board-wrap">
+                    <div id="board" class="board" aria-label="chessboard"></div>
+                    <svg id="arrow-layer" class="arrow-layer" viewBox="0 0 800 800" aria-hidden="true"></svg>
+                    <img id="drag-ghost" class="drag-ghost" alt="" hidden>
+                    <div id="pause-overlay" class="pause-overlay" hidden>game paused</div>
+                </div>
+            </div>
+
+            <div id="self-bar" class="player-bar">
+                <div class="player-row">
+                    <img id="self-avatar" class="avatar avatar-sm" src="assets/default-pfp.png" alt="you">
+                    <div class="player-meta">
+                        <span id="self-name" class="player-name">you</span>
+                        <div id="self-captured" class="captured-row"></div>
+                    </div>
+                </div>
+                <div id="self-clock" class="clock mono" hidden>
+                    <svg class="clock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="9"/>
+                        <path d="M12 7v5l3 2"/>
+                    </svg>
+                    <span id="self-clock-text">00:00</span>
+                </div>
+            </div>
+
+            <div id="piece-toolbar" class="card piece-toolbar" hidden></div>
+        </div>
+
+        <div class="side-column">
+            <div class="side-top">
+                <button id="hamburger-btn" class="btn icon-btn" type="button" title="menu (esc)" aria-label="open menu">
+                    <span class="burger-lines">
+                        <span></span>
+                        <span></span>
+                        <span></span>
+                    </span>
+                </button>
+            </div>
+
+            <aside class="card side-panel">
+                <div class="history-box">
+                    <span class="label">moves</span>
+                    <ol id="move-list" class="move-list"></ol>
+                    <div class="history-controls">
+                        <button id="first-btn" class="btn mono" type="button" title="start">|&lt;</button>
+                        <button id="prev-btn" class="btn mono" type="button" title="previous move">&lt;</button>
+                        <button id="next-btn" class="btn mono" type="button" title="next move">&gt;</button>
+                        <button id="last-btn" class="btn mono" type="button" title="latest move">&gt;|</button>
+                    </div>
+                </div>
+            </aside>
+        </div>
+    </main>
+
+    <script>
+        function send_py_log(level, args) {
+            const msg = Array.from(args).map((a) => {
+                if (a && a.stack) return a.stack
+                if (typeof a === "object") {
+                    try { return JSON.stringify(a) } catch { return String(a) }
+                }
+                return String(a)
+            }).join(" ")
+            if (window.pywebview && window.pywebview.api && window.pywebview.api.log) {
+                window.pywebview.api.log(level, msg)
+            }
+        }
+        const orig_error = console.error.bind(console)
+        const orig_warn = console.warn.bind(console)
+        console.error = (...args) => { orig_error(...args); send_py_log("error", args) }
+        console.warn = (...args) => { orig_warn(...args); send_py_log("warn", args) }
+        window.addEventListener("error", (e) => {
+            send_py_log("error", [`${e.message} (${e.filename}:${e.lineno}:${e.colno})`])
+        })
+        window.addEventListener("unhandledrejection", (e) => {
+            send_py_log("reject", [e.reason])
+        })
+    </script>
+    <script src="vendor/peerjs.min.js"></script>
+    <script src="net.js"></script>
+    <script src="pieces.js"></script>
+    <script src="board.js"></script>
+    <script src="mods.js"></script>
+</body>
+</html>

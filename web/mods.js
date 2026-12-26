@@ -1,0 +1,2028 @@
+// --------------------
+// mod loader and ui
+// --------------------
+
+const mods_btn = document.getElementById("title-mods-btn")
+const mods_screen = document.getElementById("mods-screen")
+const install_mod_btn = document.getElementById("install-mod-btn")
+const mods_list_el = document.getElementById("mods-list")
+const mods_close_btn = document.getElementById("mods-close-btn")
+
+let installed_mods = []
+let enabled_mod_ids = load_enabled_mods()
+let using_temp_mods = false
+let temp_mods_loaded = []
+
+function get_active_mod_list() {
+    return using_temp_mods ? temp_mods_loaded : installed_mods.filter((m) => m.has_code && enabled_mod_ids.includes(m.id))
+}
+
+function exit_temp_mods_if_active() {
+    if (!using_temp_mods) return false
+    using_temp_mods = false
+    if (window.pywebview && window.pywebview.api && window.pywebview.api.clear_temp_mods) {
+        window.pywebview.api.clear_temp_mods().finally(() => {
+            window.location.reload()
+        })
+    } else {
+        window.location.reload()
+    }
+    return true
+}
+
+// switch straight to mods screen before first paint on toggle reload
+try {
+    if (sessionStorage.getItem("cc_open_mods")) {
+        sessionStorage.removeItem("cc_open_mods")
+        title_screen.hidden = true
+        mods_screen.hidden = false
+        document.documentElement.classList.remove("mods-preload")
+        const cached = sessionStorage.getItem("cc_mods_cache")
+        if (cached) {
+            mods_list_el.innerHTML = cached
+            sessionStorage.removeItem("cc_mods_cache")
+        }
+    }
+} catch {}
+
+function load_enabled_mods() {
+    try {
+        const raw = localStorage.getItem("cc_enabled_mods")
+        const parsed = raw ? JSON.parse(raw) : []
+        return Array.isArray(parsed) ? parsed : []
+    } catch {
+        return []
+    }
+}
+
+function save_enabled_mods() {
+    try {
+        localStorage.setItem("cc_enabled_mods", JSON.stringify(enabled_mod_ids))
+    } catch {}
+    if (window.pywebview && window.pywebview.api && window.pywebview.api.save_user_state) {
+        window.pywebview.api.save_user_state({ enabled_mods: enabled_mod_ids })
+    }
+}
+
+function get_enabled_mod_sigs() {
+    if (using_temp_mods) {
+        return temp_mods_loaded.map((m) => `${m.id}@${m.version}`).sort()
+    }
+    return installed_mods
+        .filter((m) => m.has_code && enabled_mod_ids.includes(m.id))
+        .map((m) => `${m.id}@${m.version}`)
+        .sort()
+}
+
+function mods_match(remote_sigs) {
+    const mine = get_enabled_mod_sigs()
+    const theirs = Array.isArray(remote_sigs) ? [...remote_sigs].sort() : []
+    if (mine.length !== theirs.length) return false
+    return mine.every((sig, i) => sig === theirs[i])
+}
+
+// --------------------
+// mod lifecycle hooks
+// --------------------
+
+const mod_hooks = {}
+const mod_test_setups = {}
+let mod_watch_timer = null
+
+function stop_mod_watcher() {
+    if (mod_watch_timer) {
+        clearInterval(mod_watch_timer)
+        mod_watch_timer = null
+    }
+}
+
+function start_mod_watcher(folder) {
+    stop_mod_watcher()
+    if (!folder) return
+    mod_watch_timer = setInterval(async () => {
+        if (create_mod_screen.hidden || !window.pywebview || !window.pywebview.api) {
+            stop_mod_watcher()
+            return
+        }
+        try {
+            const list = await window.pywebview.api.list_mods()
+            const match = list.find((m) => m.folder === folder)
+            if (match && match.has_code) {
+                stop_mod_watcher()
+                save_create_mod_session()
+                window.location.reload()
+            }
+        } catch {}
+    }, 1500)
+}
+
+const back_to_mod_btn = document.getElementById("back-to-mod-btn")
+let testing_mod_folder = ""
+
+function run_mod_test(mod_id) {
+    disconnect_net()
+    in_online_game = false
+    flipped = false
+    start_clock(0)
+    reset_board(true)
+    const found = installed_mods.find((m) => m.id === mod_id)
+    testing_mod_folder = found ? found.folder : mod_id
+    if (back_to_mod_btn) back_to_mod_btn.hidden = false
+    title_screen.hidden = true
+    mods_screen.hidden = true
+    create_mod_screen.hidden = true
+    show_game_screen()
+    const fn = mod_test_setups[mod_id]
+    if (typeof fn === "function") {
+        try {
+            fn()
+            // snapshot the mod's test position as history[0] so stepping back stays on it
+            history = [{ grid: clone_grid(grid), last_move: null, move: null }]
+            history_index = 0
+            last_move = null
+            render_board()
+            render_history()
+            render_captured()
+        } catch (err) {
+            console.error(`mod test ${mod_id} failed`, err)
+        }
+    }
+}
+
+if (back_to_mod_btn) {
+    back_to_mod_btn.addEventListener("click", () => {
+        back_to_mod_btn.hidden = true
+        stop_clock()
+        stop_disconnect_timer()
+        set_paused(false, true)
+        close_all_modals()
+        game_screen.hidden = true
+        create_mod_screen.hidden = true
+        title_screen.hidden = true
+        mods_screen.hidden = false
+        render_mods_list()
+    })
+}
+
+function on_mod_event(event_name, handler) {
+    if (!mod_hooks[event_name]) {
+        mod_hooks[event_name] = []
+    }
+    mod_hooks[event_name].push(handler)
+}
+
+function emit_mod_event(event_name, payload = {}) {
+    const list = mod_hooks[event_name]
+    if (!list) return
+    for (const fn of list) {
+        try {
+            fn(payload)
+        } catch (err) {
+            console.error(`mod hook ${event_name} error`, err)
+        }
+    }
+}
+
+async function fetch_and_load_mods() {
+    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.list_mods) {
+        return
+    }
+    let temp_rejoin = null
+    try {
+        const raw = sessionStorage.getItem("cc_temp_rejoin")
+        if (raw) {
+            sessionStorage.removeItem("cc_temp_rejoin")
+            temp_rejoin = JSON.parse(raw)
+        }
+    } catch {}
+
+    try {
+        if (window.pywebview.api.get_save_state) {
+            const s = await window.pywebview.api.get_save_state()
+            if (s && Array.isArray(s.enabled_mods) && s.enabled_mods.length) {
+                enabled_mod_ids = s.enabled_mods
+            }
+        }
+        installed_mods = await window.pywebview.api.list_mods()
+    } catch (err) {
+        console.error("list_mods failed", err)
+        installed_mods = []
+    }
+
+    let mods_to_load = installed_mods.filter((m) => enabled_mod_ids.includes(m.id))
+    let read_entry_fn = window.pywebview.api.read_mod_entry.bind(window.pywebview.api)
+
+    if (temp_rejoin && window.pywebview.api.list_temp_mods) {
+        using_temp_mods = true
+        temp_mods_loaded = await window.pywebview.api.list_temp_mods()
+        mods_to_load = temp_mods_loaded
+        read_entry_fn = window.pywebview.api.read_temp_mod_entry.bind(window.pywebview.api)
+    }
+
+    for (const mod of mods_to_load) {
+        if (mod.css_url) {
+            const link = document.createElement("link")
+            link.rel = "stylesheet"
+            link.href = mod.css_url
+            link.dataset.modId = mod.id
+            document.head.appendChild(link)
+        }
+
+        try {
+            const code = await read_entry_fn(mod.folder, mod.entry)
+            if (!code) continue
+            const mod_api = {
+                id: mod.id,
+                name: mod.name,
+                version: mod.version,
+                base_url: mod.base_url,
+                asset: (rel) => mod.base_url + String(rel).replace(/^\/+/, ""),
+
+                // lifecycle hooks
+                on: on_mod_event,
+                emit: emit_mod_event,
+                set_test_setup: (fn) => {
+                    if (typeof fn === "function") {
+                        mod_test_setups[mod.id] = fn
+                    }
+                },
+
+                // piece and move helpers
+                register_piece,
+                get_piece_def,
+                get_piece_sprite,
+                piece_registry,
+                create_piece,
+                in_bounds,
+                slide_moves,
+                step_moves,
+                pawn_moves,
+                ortho_dirs,
+                diag_dirs,
+                knight_offsets,
+                king_offsets,
+                find_king,
+                is_square_attacked,
+                is_in_check,
+                get_legal_moves,
+                has_any_legal_move,
+
+                // networking
+                register_net_event,
+                send_net_event,
+                net_state,
+
+                // state accessors
+                get_grid: () => grid,
+                set_grid: (next) => { grid = next },
+                get_history: () => history,
+                get_history_index: () => history_index,
+                get_last_move: () => last_move,
+                get_turn,
+                is_online: () => net_state.status === "connected" || in_online_game,
+                is_flipped: () => flipped,
+                get_my_color: () => (net_state.status === "connected" ? net_state.color : "w"),
+                get_my_profile: () => my_profile,
+                get_opp_profile: () => opp_profile,
+
+                // actions and rendering
+                render_board,
+                render_history,
+                render_captured,
+                render_arrows,
+                render_clocks,
+                render_piece_toolbar,
+                update_turn_ui,
+                animate_piece_move,
+                play_sound,
+                end_game,
+                end_draw,
+                get_square_center,
+                get_visual_coords,
+                get_display_coords,
+                to_algebraic,
+
+                // dom handles
+                board_el,
+                board_wrap: document.querySelector(".board-wrap"),
+                board_column: document.querySelector(".board-column"),
+                side_panel: document.querySelector(".side-panel"),
+                game_screen,
+                title_screen,
+                arrow_layer,
+                piece_toolbar,
+            }
+            const fn = new Function("mod_api", code)
+            fn(mod_api)
+        } catch (err) {
+            console.error(`mod ${mod.id} error`, err)
+        }
+    }
+
+    render_mods_list()
+    if (typeof render_piece_toolbar === "function") {
+        render_piece_toolbar()
+    }
+    try {
+        const pending_test = sessionStorage.getItem("cc_test_mod")
+        if (pending_test) {
+            sessionStorage.removeItem("cc_test_mod")
+            run_mod_test(pending_test)
+            emit_mod_event("mods_loaded", { mods: installed_mods })
+            return
+        }
+    } catch {}
+    restore_create_mod_session()
+    emit_mod_event("mods_loaded", { mods: installed_mods })
+
+    if (temp_rejoin && temp_rejoin.code) {
+        title_screen.hidden = true
+        mods_screen.hidden = true
+        create_mod_screen.hidden = true
+        join_game(temp_rejoin.code)
+    }
+}
+
+// --------------------
+// temporary mod sync
+// --------------------
+
+const mod_sync_modal = document.getElementById("mod-sync-modal")
+const mod_sync_title = document.getElementById("mod-sync-title")
+const mod_sync_desc = document.getElementById("mod-sync-desc")
+const mod_sync_list = document.getElementById("mod-sync-list")
+const mod_sync_progress_wrap = document.getElementById("mod-sync-progress-wrap")
+const mod_sync_progress_bar = document.getElementById("mod-sync-progress-bar")
+const mod_sync_progress_text = document.getElementById("mod-sync-progress-text")
+const mod_sync_buttons = document.getElementById("mod-sync-buttons")
+const mod_sync_cancel_btn = document.getElementById("mod-sync-cancel-btn")
+const mod_sync_accept_btn = document.getElementById("mod-sync-accept-btn")
+
+const chunk_size = 48 * 1024
+let incoming_sync = null
+
+function format_bytes(b) {
+    if (b < 1024) return `${b} B`
+    if (b < 1024 * 1024) return `${Math.round(b / 1024)} KB`
+    return `${(b / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function handle_mod_mismatch(payload) {
+    const sigs = Array.isArray(payload.mods) ? payload.mods : []
+    mod_sync_list.innerHTML = ""
+    if (!sigs.length) {
+        const row = document.createElement("div")
+        row.className = "mod-sync-item"
+        row.textContent = "vanilla (no mods)"
+        mod_sync_list.appendChild(row)
+    } else {
+        for (const sig of sigs) {
+            const row = document.createElement("div")
+            row.className = "mod-sync-item"
+            row.textContent = sig
+            mod_sync_list.appendChild(row)
+        }
+    }
+
+    mod_sync_title.textContent = "host mods required"
+    mod_sync_desc.textContent = "download temporarily for this game only?"
+    mod_sync_progress_wrap.hidden = true
+    mod_sync_buttons.hidden = false
+    mod_sync_accept_btn.disabled = false
+    mod_sync_modal.hidden = false
+}
+
+mod_sync_cancel_btn.addEventListener("click", () => {
+    mod_sync_modal.hidden = true
+    incoming_sync = null
+    disconnect_net()
+    show_title_screen()
+})
+
+mod_sync_accept_btn.addEventListener("click", () => {
+    mod_sync_title.textContent = "syncing mods"
+    mod_sync_desc.textContent = "downloading temporary mod bundle"
+    mod_sync_buttons.hidden = true
+    mod_sync_progress_wrap.hidden = false
+    mod_sync_progress_bar.style.width = "0%"
+    mod_sync_progress_text.textContent = "0%"
+    incoming_sync = {
+        total_bytes: 0,
+        received_bytes: 0,
+        total_mods: 0,
+        completed_mods: 0,
+        buffers: {},
+        meta: {},
+    }
+    send_net_event("mod_sync_request", {})
+})
+
+register_net_event("mod_sync_request", async () => {
+    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.pack_mod_base64) return
+    const active = installed_mods.filter((m) => m.has_code && enabled_mod_ids.includes(m.id))
+    const bundles = []
+    let total_bytes = 0
+    for (const mod of active) {
+        const packed = await window.pywebview.api.pack_mod_base64(mod.folder)
+        if (packed && packed.ok) {
+            bundles.push(packed)
+            total_bytes += packed.b64.length
+        }
+    }
+    send_net_event("mod_sync_start", { total_bytes, total_mods: bundles.length })
+
+    for (const b of bundles) {
+        const total_chunks = Math.max(1, Math.ceil(b.b64.length / chunk_size))
+        for (let i = 0; i < total_chunks; i++) {
+            const slice = b.b64.slice(i * chunk_size, (i + 1) * chunk_size)
+            send_net_event("mod_sync_chunk", {
+                id: b.id,
+                name: b.name,
+                version: b.version,
+                chunk_idx: i,
+                total_chunks,
+                data: slice,
+            })
+            // brief yield keeps ui and webrtc buffer responsive
+            await new Promise((r) => setTimeout(r, 8))
+        }
+    }
+    send_net_event("mod_sync_done", {})
+})
+
+register_net_event("mod_sync_start", (payload) => {
+    if (!incoming_sync) return
+    incoming_sync.total_bytes = Math.max(1, Number(payload.total_bytes) || 1)
+    incoming_sync.total_mods = Number(payload.total_mods) || 0
+    mod_sync_desc.textContent = `downloading ${incoming_sync.total_mods} mod(s) (${format_bytes(incoming_sync.total_bytes * 0.75)})`
+})
+
+register_net_event("mod_sync_chunk", (payload) => {
+    if (!incoming_sync || !payload.id) return
+    if (!incoming_sync.buffers[payload.id]) {
+        incoming_sync.buffers[payload.id] = new Array(payload.total_chunks)
+        incoming_sync.meta[payload.id] = { name: payload.name, version: payload.version }
+    }
+    incoming_sync.buffers[payload.id][payload.chunk_idx] = payload.data || ""
+    incoming_sync.received_bytes += (payload.data || "").length
+    const pct = Math.min(100, Math.round((incoming_sync.received_bytes / incoming_sync.total_bytes) * 100))
+    mod_sync_progress_bar.style.width = `${pct}%`
+    mod_sync_progress_text.textContent = `${pct}%`
+})
+
+register_net_event("mod_sync_done", async () => {
+    if (!incoming_sync || !window.pywebview || !window.pywebview.api) return
+    mod_sync_desc.textContent = "installing temporarily..."
+    await window.pywebview.api.clear_temp_mods()
+    for (const [mod_id, parts] of Object.entries(incoming_sync.buffers)) {
+        const b64 = parts.join("")
+        await window.pywebview.api.install_temp_mod(b64, mod_id)
+    }
+    const rejoin_code = net_state.code
+    incoming_sync = null
+    try {
+        sessionStorage.setItem("cc_temp_rejoin", JSON.stringify({ code: rejoin_code }))
+    } catch {}
+    window.location.reload()
+})
+
+const title_mods_count = document.getElementById("title-mods-count")
+
+function update_mods_count() {
+    if (!title_mods_count) return
+    const total = installed_mods.length
+    const enabled = installed_mods.filter((m) => m.has_code && enabled_mod_ids.includes(m.id)).length
+    const word = enabled === 1 ? "mod" : "mods"
+    title_mods_count.textContent = `${enabled} ${word} enabled (out of ${total})`
+}
+
+function render_mods_list() {
+    update_mods_count()
+    mods_list_el.innerHTML = ""
+    if (!installed_mods.length) {
+        const empty = document.createElement("p")
+        empty.className = "muted"
+        empty.style.fontSize = "13px"
+        empty.style.textAlign = "center"
+        empty.textContent = "no mods installed"
+        mods_list_el.appendChild(empty)
+        return
+    }
+
+    for (const mod of installed_mods) {
+        const is_on = enabled_mod_ids.includes(mod.id)
+        const row = document.createElement("div")
+        row.className = "mod-row"
+
+        if (mod.has_code) {
+            const check = document.createElement("button")
+            check.type = "button"
+            check.className = `mod-check${is_on ? " checked" : ""}`
+            check.title = is_on ? "disable mod" : "enable mod"
+            check.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`
+            check.addEventListener("click", () => {
+                if (enabled_mod_ids.includes(mod.id)) {
+                    enabled_mod_ids = enabled_mod_ids.filter((id) => id !== mod.id)
+                } else {
+                    enabled_mod_ids.push(mod.id)
+                }
+                save_enabled_mods()
+                check.classList.toggle("checked", enabled_mod_ids.includes(mod.id))
+                try {
+                    sessionStorage.setItem("cc_open_mods", "1")
+                    sessionStorage.setItem("cc_mods_cache", mods_list_el.innerHTML)
+                } catch {}
+                window.location.reload()
+            })
+            row.appendChild(check)
+        } else {
+            const dash = document.createElement("span")
+            dash.className = "mod-check-spacer"
+            dash.title = "template - no mod code"
+            dash.textContent = "-"
+            row.appendChild(dash)
+        }
+
+        const img = document.createElement("img")
+        img.className = "avatar avatar-sm"
+        img.src = mod.icon_url || "assets/default-mod.png"
+        img.alt = mod.name
+        row.appendChild(img)
+
+        const meta = document.createElement("div")
+        meta.className = "mod-meta"
+        const name = document.createElement("span")
+        name.className = "mod-name"
+        name.textContent = mod.name
+        meta.appendChild(name)
+        if (mod.is_empty) {
+            const sub = document.createElement("span")
+            sub.className = "mod-author"
+            sub.textContent = "empty folder"
+            meta.appendChild(sub)
+        } else if (mod.author) {
+            const author = document.createElement("span")
+            author.className = "mod-author"
+            author.textContent = `by ${mod.author}`
+            meta.appendChild(author)
+        }
+        row.appendChild(meta)
+
+        if (mod.has_code && !mod.is_empty) {
+            const test_btn = document.createElement("button")
+            test_btn.type = "button"
+            test_btn.className = "btn mod-btn"
+            test_btn.textContent = "test"
+            test_btn.addEventListener("click", () => {
+                if (!enabled_mod_ids.includes(mod.id)) {
+                    enabled_mod_ids.push(mod.id)
+                    save_enabled_mods()
+                    try {
+                        sessionStorage.setItem("cc_test_mod", mod.id)
+                    } catch {}
+                    window.location.reload()
+                    return
+                }
+                run_mod_test(mod.id)
+            })
+            row.appendChild(test_btn)
+        }
+
+        const edit_btn = document.createElement("button")
+        edit_btn.type = "button"
+        edit_btn.className = `btn mod-btn${mod.is_empty ? " btn-primary" : ""}`
+        edit_btn.textContent = mod.is_empty ? "create template" : "edit"
+        edit_btn.addEventListener("click", () => {
+            if (mod.is_empty) {
+                reset_create_form()
+                create_mod_name.value = mod.name
+                create_mod_id.value = mod.folder
+                create_mod_id.readOnly = true
+                mods_screen.hidden = true
+                create_mod_screen.hidden = false
+                return
+            }
+            open_edit_mod(mod.folder)
+        })
+        row.appendChild(edit_btn)
+
+        const del = document.createElement("button")
+        del.type = "button"
+        del.className = "btn mod-btn"
+        del.textContent = "delete"
+        del.addEventListener("click", () => {
+            if (!window.pywebview || !window.pywebview.api) return
+            const do_delete = async () => {
+                const res = await window.pywebview.api.delete_mod(mod.folder)
+                if (res && res.ok === false) {
+                    if (typeof ask_confirm === "function") {
+                        ask_confirm(res.error || "could not delete mod", () => {})
+                    }
+                    return
+                }
+                enabled_mod_ids = enabled_mod_ids.filter((id) => id !== mod.id)
+                save_enabled_mods()
+                installed_mods = await window.pywebview.api.list_mods()
+                render_mods_list()
+            }
+            if (typeof ask_confirm === "function") {
+                ask_confirm(`delete "${mod.name}" permanently?`, do_delete)
+            } else {
+                do_delete()
+            }
+        })
+        row.appendChild(del)
+
+        mods_list_el.appendChild(row)
+    }
+}
+
+mods_btn.addEventListener("click", async () => {
+    if (window.pywebview && window.pywebview.api && window.pywebview.api.list_mods) {
+        installed_mods = await window.pywebview.api.list_mods()
+    }
+    render_mods_list()
+    title_screen.hidden = true
+    mods_screen.hidden = false
+})
+
+mods_close_btn.addEventListener("click", () => {
+    mods_screen.hidden = true
+    title_screen.hidden = false
+})
+
+install_mod_btn.addEventListener("click", async () => {
+    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.install_mod) return
+    const res = await window.pywebview.api.install_mod()
+    if (res && res.ok) {
+        if (res.id && !enabled_mod_ids.includes(res.id)) {
+            enabled_mod_ids.push(res.id)
+            save_enabled_mods()
+        }
+        window.location.reload()
+    }
+})
+
+window.addEventListener("pywebviewready", fetch_and_load_mods)
+
+// --------------------
+// create mod screen
+// --------------------
+
+const create_mod_btn = document.getElementById("create-mod-btn")
+const create_mod_screen = document.getElementById("create-mod-screen")
+const mod_state_badge = document.getElementById("mod-state-badge")
+const create_back_btn = document.getElementById("create-back-btn")
+const create_mod_icon = document.getElementById("create-mod-icon")
+const pick_mod_icon_btn = document.getElementById("pick-mod-icon-btn")
+const create_mod_name = document.getElementById("create-mod-name")
+const create_mod_id = document.getElementById("create-mod-id")
+const create_mod_author = document.getElementById("create-mod-author")
+const create_mod_version = document.getElementById("create-mod-version")
+const create_mod_rules = document.getElementById("create-mod-rules")
+const pick_mod_assets_btn = document.getElementById("pick-mod-assets-btn")
+const asset_drop_zone = document.getElementById("asset-drop-zone")
+const create_assets_list = document.getElementById("create-assets-list")
+const asset_name_modal = document.getElementById("asset-name-modal")
+const asset_name_preview = document.getElementById("asset-name-preview")
+const asset_name_input = document.getElementById("asset-name-input")
+const asset_modal_rmbg_btn = document.getElementById("asset-modal-rmbg-btn")
+const asset_name_cancel_btn = document.getElementById("asset-name-cancel-btn")
+const asset_name_save_btn = document.getElementById("asset-name-save-btn")
+const cancel_create_mod_btn = document.getElementById("cancel-create-mod-btn")
+const submit_create_mod_btn = document.getElementById("submit-create-mod-btn")
+const create_mod_result = document.getElementById("create-mod-result")
+const create_result_text = document.getElementById("create-result-text")
+const create_steps_el = document.getElementById("create-steps")
+const open_ide_row = document.getElementById("open-ide-row")
+const test_created_mod_btn = document.getElementById("test-created-mod-btn")
+
+let pending_icon_path = ""
+let pending_assets = []
+let asset_queue = []
+let current_naming_asset = null
+let last_created_folder = ""
+let editing_mod_mode = false
+
+function is_image_name(name) {
+    return /\.(png|jpe?g|webp|gif|svg)$/i.test(String(name || ""))
+}
+
+function split_name_ext(filename) {
+    const clean = String(filename || "asset.png")
+    const dot = clean.lastIndexOf(".")
+    if (dot <= 0) return { base: clean, ext: ".png" }
+    return { base: clean.slice(0, dot), ext: clean.slice(dot).toLowerCase() }
+}
+
+function slug_asset_base(val) {
+    return String(val || "")
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, "_")
+        .replace(/[^a-z0-9_-]/g, "")
+}
+
+function read_file_data_url(file) {
+    return new Promise((resolve, reject) => {
+        const r = new FileReader()
+        r.onload = () => resolve(r.result)
+        r.onerror = reject
+        r.readAsDataURL(file)
+    })
+}
+
+function make_auto_filename(ext) {
+    const clean_ext = ext || ".png"
+    let n = 1
+    while (pending_assets.some((a) => a.filename === `asset_${n}${clean_ext}`)) {
+        n++
+    }
+    return `asset_${n}${clean_ext}`
+}
+
+function process_next_asset_in_queue() {
+    if (!asset_queue.length) {
+        current_naming_asset = null
+        asset_name_modal.hidden = true
+        return
+    }
+    const next = asset_queue.shift()
+    const is_img = is_image_name(next.filename)
+
+    // images (including svgs) open straight in the png editor
+    if (is_img && (next.data_url || next.preview_url || next.path)) {
+        current_naming_asset = next
+        open_asset_editor_for_new(next)
+        return
+    }
+
+    current_naming_asset = next
+    const { ext } = split_name_ext(current_naming_asset.filename)
+    current_naming_asset.ext = ext
+    asset_name_input.value = current_naming_asset.description || ""
+    asset_name_preview.hidden = true
+    asset_modal_rmbg_btn.hidden = true
+    asset_name_modal.hidden = false
+    asset_name_input.focus()
+}
+
+asset_modal_rmbg_btn.addEventListener("click", async () => {
+    if (!current_naming_asset || !window.pywebview || !window.pywebview.api.remove_image_bg) return
+    asset_modal_rmbg_btn.textContent = "removing..."
+    const res = await window.pywebview.api.remove_image_bg({
+        path: current_naming_asset.path || "",
+        data_url: current_naming_asset.data_url || "",
+    })
+    if (res && res.ok && res.data_url) {
+        current_naming_asset.data_url = res.data_url
+        current_naming_asset.ext = ".png"
+        current_naming_asset.path = ""
+        asset_name_preview.src = res.data_url
+        asset_modal_rmbg_btn.textContent = "bg removed"
+    } else {
+        asset_modal_rmbg_btn.textContent = "failed"
+    }
+})
+
+asset_name_cancel_btn.addEventListener("click", () => {
+    process_next_asset_in_queue()
+})
+
+asset_name_save_btn.addEventListener("click", () => {
+    if (!current_naming_asset) return
+    const desc = asset_name_input.value.trim()
+    if (!desc) {
+        asset_name_input.style.borderColor = "#eb6150"
+        asset_name_input.placeholder = "description is required"
+        asset_name_input.focus()
+        setTimeout(() => { asset_name_input.style.borderColor = "" }, 1200)
+        return
+    }
+    if (typeof current_naming_asset.edit_index === "number") {
+        const target = pending_assets[current_naming_asset.edit_index]
+        if (target) {
+            target.description = desc
+            if (current_naming_asset.data_url) {
+                target.data_url = current_naming_asset.data_url
+                target.path = ""
+                const { base } = split_name_ext(target.filename)
+                target.filename = `${base}${current_naming_asset.ext || ".png"}`
+            }
+        }
+    } else {
+        const auto_name = make_auto_filename(current_naming_asset.ext || ".png")
+        pending_assets.push({
+            filename: auto_name,
+            description: desc,
+            path: current_naming_asset.path || "",
+            data_url: current_naming_asset.data_url || "",
+        })
+    }
+    render_pending_assets()
+    process_next_asset_in_queue()
+})
+
+asset_name_input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") asset_name_save_btn.click()
+})
+
+asset_drop_zone.addEventListener("dragover", (e) => {
+    e.preventDefault()
+    asset_drop_zone.classList.add("drag-over")
+})
+
+asset_drop_zone.addEventListener("dragleave", () => {
+    asset_drop_zone.classList.remove("drag-over")
+})
+
+asset_drop_zone.addEventListener("drop", async (e) => {
+    e.preventDefault()
+    asset_drop_zone.classList.remove("drag-over")
+    const files = Array.from((e.dataTransfer && e.dataTransfer.files) || [])
+    if (!files.length) return
+    for (const file of files) {
+        try {
+            const data_url = await read_file_data_url(file)
+            asset_queue.push({ filename: file.name, data_url, path: "" })
+        } catch {}
+    }
+    if (!current_naming_asset) {
+        process_next_asset_in_queue()
+    }
+})
+
+function slugify_mod_id(val) {
+    return String(val || "")
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, "_")
+        .replace(/[^a-z0-9_-]/g, "")
+}
+
+function render_pending_assets() {
+    create_assets_list.innerHTML = ""
+    if (!pending_assets.length) {
+        const empty = document.createElement("span")
+        empty.className = "muted"
+        empty.style.fontSize = "12px"
+        empty.textContent = "no assets added yet"
+        create_assets_list.appendChild(empty)
+        return
+    }
+    pending_assets.forEach((item, idx) => {
+        const row = document.createElement("div")
+        row.className = "create-asset-row"
+
+        const left = document.createElement("div")
+        left.className = "asset-row-left"
+        const is_img = is_image_name(item.filename)
+        if (is_img && (item.data_url || item.path)) {
+            const thumb = document.createElement("img")
+            thumb.className = "asset-row-thumb"
+            thumb.src = item.data_url || `file:///${item.path.replace(/\\/g, "/")}`
+            thumb.alt = item.filename
+            left.appendChild(thumb)
+        }
+        const label = document.createElement("span")
+        label.className = "mono"
+        label.textContent = item.description ? `${item.description}` : item.filename
+        label.title = item.filename
+        left.appendChild(label)
+
+        const actions = document.createElement("div")
+        actions.className = "asset-row-actions"
+
+        if (is_img) {
+            const edit_asset = document.createElement("button")
+            edit_asset.type = "button"
+            edit_asset.className = "btn mod-btn"
+            edit_asset.textContent = "edit"
+            edit_asset.addEventListener("click", () => {
+                open_asset_editor(idx)
+            })
+            actions.appendChild(edit_asset)
+        } else {
+            const edit_asset = document.createElement("button")
+            edit_asset.type = "button"
+            edit_asset.className = "btn mod-btn"
+            edit_asset.textContent = "edit"
+            edit_asset.addEventListener("click", () => {
+                asset_queue.unshift({
+                    filename: item.filename,
+                    description: item.description || "",
+                    path: item.path || "",
+                    data_url: item.data_url || "",
+                    preview_url: "",
+                    edit_index: idx,
+                })
+                process_next_asset_in_queue()
+            })
+            actions.appendChild(edit_asset)
+        }
+
+        const rem = document.createElement("button")
+        rem.type = "button"
+        rem.className = "btn mod-btn"
+        rem.textContent = "remove"
+        rem.addEventListener("click", () => {
+            pending_assets.splice(idx, 1)
+            render_pending_assets()
+        })
+        actions.appendChild(rem)
+
+        row.appendChild(left)
+        row.appendChild(actions)
+        create_assets_list.appendChild(row)
+    })
+}
+
+function bump_patch_version(ver) {
+    const parts = String(ver || "1.0.0").trim().split(".")
+    if (!parts.length) return "1.0.1"
+    const last_idx = parts.length - 1
+    const num = Number.parseInt(parts[last_idx], 10)
+    if (Number.isFinite(num)) {
+        parts[last_idx] = String(num + 1)
+        return parts.join(".")
+    }
+    return `${ver}.1`
+}
+
+function save_create_mod_session() {
+    if (!mods_screen.hidden) {
+        try {
+            sessionStorage.setItem("cc_open_mods", "1")
+            sessionStorage.setItem("cc_mods_cache", mods_list_el.innerHTML)
+        } catch {}
+        return
+    }
+    if (create_mod_screen.hidden) return
+    try {
+        sessionStorage.setItem("cc_create_mod", JSON.stringify({
+            folder: last_created_folder || "",
+            name: create_mod_name.value,
+            id: create_mod_id.value,
+            author: create_mod_author.value,
+            version: create_mod_version.value,
+            rules: create_mod_rules.value,
+            icon_src: create_mod_icon.src,
+            editing_mod_mode,
+            result_visible: !create_mod_result.hidden,
+            assets: pending_assets,
+        }))
+    } catch {}
+}
+
+function restore_create_mod_session() {
+    let raw = null
+    try { raw = sessionStorage.getItem("cc_create_mod") } catch {}
+    if (!raw) return
+    try { sessionStorage.removeItem("cc_create_mod") } catch {}
+    try {
+        const s = JSON.parse(raw)
+        if (!s) return
+        title_screen.hidden = true
+        mods_screen.hidden = true
+        create_mod_screen.hidden = false
+        create_mod_name.value = s.name || ""
+        create_mod_id.value = s.id || ""
+        create_mod_author.value = s.author || ""
+        create_mod_version.value = s.version || "1.0.0"
+        create_mod_rules.value = s.rules || ""
+        editing_mod_mode = Boolean(s.editing_mod_mode)
+        create_mod_id.readOnly = editing_mod_mode || Boolean(s.folder)
+        if (s.icon_src) create_mod_icon.src = s.icon_src
+        pending_assets = Array.isArray(s.assets) ? s.assets : []
+        render_pending_assets()
+
+        if (editing_mod_mode && !s.result_visible) {
+            const match = installed_mods.find((m) => m.id === s.id || m.folder === s.id)
+            set_mod_state_badge(Boolean(match && match.has_code), Boolean(match))
+            cancel_create_mod_btn.hidden = false
+            submit_create_mod_btn.textContent = "save template changes"
+            submit_create_mod_btn.hidden = false
+            create_mod_result.hidden = true
+            return
+        }
+
+        if (s.folder) {
+            const match = installed_mods.find((m) => m.folder === s.folder)
+            if (match) {
+                last_created_folder = s.folder
+                create_mod_icon.src = match.icon_url || s.icon_src || "assets/default-mod.png"
+                set_mod_state_badge(Boolean(match.has_code), true)
+                cancel_create_mod_btn.hidden = true
+                submit_create_mod_btn.hidden = true
+                create_result_text.classList.add("mod-created-msg")
+                create_result_text.textContent = match.has_code ? "Mod complete!" : "Mod created!"
+                create_mod_result.hidden = false
+                render_ide_buttons(s.folder)
+                if (!match.has_code) start_mod_watcher(s.folder)
+            }
+        }
+    } catch {}
+}
+
+function set_mod_state_badge(has_code, visible = true) {
+    mod_state_badge.hidden = !visible
+    test_created_mod_btn.hidden = !has_code
+    if (has_code) {
+        mod_state_badge.className = "mod-state-badge ready"
+        mod_state_badge.textContent = "mod complete!"
+    } else {
+        mod_state_badge.className = "mod-state-badge template"
+        mod_state_badge.textContent = "template - no mod code"
+    }
+}
+
+function reset_create_form() {
+    stop_mod_watcher()
+    pending_icon_path = ""
+    pending_assets = []
+    last_created_folder = ""
+    editing_mod_mode = false
+    set_mod_state_badge(false, false)
+    create_mod_icon.src = "assets/default-mod.png"
+    create_mod_name.value = ""
+    create_mod_id.value = ""
+    create_mod_id.readOnly = false
+    create_mod_author.value = (typeof my_profile !== "undefined" && my_profile.name) ? my_profile.name : ""
+    create_mod_version.value = "1.0.0"
+    create_mod_rules.value = ""
+    create_result_text.classList.remove("mod-created-msg")
+    create_mod_result.hidden = true
+    cancel_create_mod_btn.hidden = true
+    submit_create_mod_btn.textContent = "create mod template"
+    submit_create_mod_btn.hidden = false
+    render_pending_assets()
+}
+
+async function open_edit_mod(folder) {
+    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.get_mod_template) return
+    const tpl = await window.pywebview.api.get_mod_template(folder)
+    if (!tpl) return
+    reset_create_form()
+    editing_mod_mode = true
+    set_mod_state_badge(Boolean(tpl.has_code))
+    create_mod_name.value = tpl.name
+    create_mod_id.value = tpl.id
+    create_mod_id.readOnly = true
+    create_mod_author.value = tpl.author || ""
+    create_mod_version.value = bump_patch_version(tpl.version)
+    create_mod_rules.value = tpl.rules || ""
+    create_mod_icon.src = tpl.icon_url || "assets/default-mod.png"
+    pending_assets = Array.isArray(tpl.assets) ? tpl.assets : []
+    render_pending_assets()
+    cancel_create_mod_btn.hidden = false
+    submit_create_mod_btn.textContent = "save template changes"
+    mods_screen.hidden = true
+    create_mod_screen.hidden = false
+}
+
+// --------------------
+// png asset editor
+// --------------------
+
+const draw_asset_btn = document.getElementById("draw-asset-btn")
+const asset_editor_modal = document.getElementById("asset-editor-modal")
+const asset_canvas = document.getElementById("asset-canvas")
+const editor_ctx = asset_canvas.getContext("2d")
+const editor_overlay = document.getElementById("editor-overlay")
+const overlay_ctx = editor_overlay.getContext("2d")
+const overlay_pad = 32
+const editor_color = document.getElementById("editor-color")
+const editor_current_swatch = document.getElementById("editor-current-swatch")
+const editor_palette = document.getElementById("editor-palette")
+const editor_color_row = document.querySelector(".editor-color-row")
+const editor_size_row = document.querySelector(".editor-size-row")
+const editor_size = document.getElementById("editor-size")
+const editor_size_dot = document.getElementById("editor-size-dot")
+const editor_size_label = document.getElementById("editor-size-label")
+const editor_brush_btn = document.getElementById("editor-brush-btn")
+const editor_erase_btn = document.getElementById("editor-erase-btn")
+const editor_fill_btn = document.getElementById("editor-fill-btn")
+const editor_select_btn = document.getElementById("editor-select-btn")
+const editor_undo_btn = document.getElementById("editor-undo-btn")
+const editor_clear_btn = document.getElementById("editor-clear-btn")
+const editor_rmbg_btn = document.getElementById("editor-rmbg-btn")
+const editor_desc = document.getElementById("editor-desc")
+const editor_cancel_btn = document.getElementById("editor-cancel-btn")
+const editor_save_btn = document.getElementById("editor-save-btn")
+
+let editor_edit_index = null
+let editor_drawing = false
+let editor_erasing = false
+let editor_tool = "brush"
+let editor_undo_stack = []
+let editor_last_pt = null
+
+// selection state (move, resize, rotate)
+let editor_base_canvas = null
+let editor_sel = null
+let editor_sel_mode = null
+let editor_sel_handle = null
+let editor_sel_start = null
+let editor_sel_snap = null
+
+function get_sel_handles(sel) {
+    const hw = sel.w / 2
+    const hh = sel.h / 2
+    return [
+        { name: "nw", x: -hw, y: -hh },
+        { name: "n", x: 0, y: -hh },
+        { name: "ne", x: hw, y: -hh },
+        { name: "e", x: hw, y: 0 },
+        { name: "se", x: hw, y: hh },
+        { name: "s", x: 0, y: hh },
+        { name: "sw", x: -hw, y: hh },
+        { name: "w", x: -hw, y: 0 },
+    ]
+}
+
+function ensure_base_canvas() {
+    if (!editor_base_canvas) {
+        editor_base_canvas = document.createElement("canvas")
+        editor_base_canvas.width = asset_canvas.width
+        editor_base_canvas.height = asset_canvas.height
+    }
+    return editor_base_canvas
+}
+
+function redraw_with_selection() {
+    const base = ensure_base_canvas()
+    editor_ctx.clearRect(0, 0, asset_canvas.width, asset_canvas.height)
+    editor_ctx.drawImage(base, 0, 0)
+    overlay_ctx.clearRect(0, 0, editor_overlay.width, editor_overlay.height)
+    if (!editor_sel) return
+
+    if (editor_sel_mode === "marquee") {
+        overlay_ctx.save()
+        overlay_ctx.translate(overlay_pad, overlay_pad)
+        overlay_ctx.strokeStyle = "#ffffff"
+        overlay_ctx.lineWidth = 1.5
+        overlay_ctx.setLineDash([4, 3])
+        overlay_ctx.strokeRect(editor_sel.x, editor_sel.y, editor_sel.w, editor_sel.h)
+        overlay_ctx.restore()
+        return
+    }
+
+    const cx = editor_sel.x + editor_sel.w / 2
+    const cy = editor_sel.y + editor_sel.h / 2
+
+    // draw the image clipped to the actual canvas
+    if (editor_sel.img) {
+        editor_ctx.save()
+        editor_ctx.translate(cx, cy)
+        editor_ctx.rotate(editor_sel.angle || 0)
+        editor_ctx.drawImage(editor_sel.img, -editor_sel.w / 2, -editor_sel.h / 2, editor_sel.w, editor_sel.h)
+        editor_ctx.restore()
+    }
+
+    // draw selection outline and handles on the larger overlay so they never clip
+    overlay_ctx.save()
+    overlay_ctx.translate(cx + overlay_pad, cy + overlay_pad)
+    overlay_ctx.rotate(editor_sel.angle || 0)
+
+    overlay_ctx.strokeStyle = "rgba(0, 0, 0, 0.75)"
+    overlay_ctx.lineWidth = 3.5
+    overlay_ctx.setLineDash([])
+    overlay_ctx.strokeRect(-editor_sel.w / 2, -editor_sel.h / 2, editor_sel.w, editor_sel.h)
+
+    overlay_ctx.strokeStyle = "#a3d96b"
+    overlay_ctx.lineWidth = 2
+    overlay_ctx.setLineDash([6, 4])
+    overlay_ctx.strokeRect(-editor_sel.w / 2, -editor_sel.h / 2, editor_sel.w, editor_sel.h)
+    overlay_ctx.setLineDash([])
+
+    // 8 resize handles (4 corners + 4 edges)
+    overlay_ctx.fillStyle = "#a3d96b"
+    overlay_ctx.strokeStyle = "#161514"
+    overlay_ctx.lineWidth = 2
+    for (const h of get_sel_handles(editor_sel)) {
+        overlay_ctx.fillRect(h.x - 5, h.y - 5, 10, 10)
+        overlay_ctx.strokeRect(h.x - 5, h.y - 5, 10, 10)
+    }
+
+    // rotate handle (top-center)
+    overlay_ctx.strokeStyle = "#a3d96b"
+    overlay_ctx.lineWidth = 2.5
+    overlay_ctx.beginPath()
+    overlay_ctx.moveTo(0, -editor_sel.h / 2)
+    overlay_ctx.lineTo(0, -editor_sel.h / 2 - 22)
+    overlay_ctx.stroke()
+    overlay_ctx.beginPath()
+    overlay_ctx.arc(0, -editor_sel.h / 2 - 22, 7, 0, Math.PI * 2)
+    overlay_ctx.fill()
+    overlay_ctx.strokeStyle = "#161514"
+    overlay_ctx.lineWidth = 2
+    overlay_ctx.stroke()
+    overlay_ctx.restore()
+}
+
+function commit_selection() {
+    overlay_ctx.clearRect(0, 0, editor_overlay.width, editor_overlay.height)
+    if (!editor_sel || editor_sel_mode === "marquee") {
+        editor_sel = null
+        editor_sel_mode = null
+        return
+    }
+    const base = ensure_base_canvas()
+    const bctx = base.getContext("2d")
+    const cx = editor_sel.x + editor_sel.w / 2
+    const cy = editor_sel.y + editor_sel.h / 2
+    bctx.save()
+    bctx.translate(cx, cy)
+    bctx.rotate(editor_sel.angle || 0)
+    if (editor_sel.img) {
+        bctx.drawImage(editor_sel.img, -editor_sel.w / 2, -editor_sel.h / 2, editor_sel.w, editor_sel.h)
+    }
+    bctx.restore()
+    editor_sel = null
+    editor_sel_mode = null
+    editor_ctx.clearRect(0, 0, asset_canvas.width, asset_canvas.height)
+    editor_ctx.drawImage(base, 0, 0)
+}
+
+function pt_to_sel_local(pt, sel) {
+    const cx = sel.x + sel.w / 2
+    const cy = sel.y + sel.h / 2
+    const dx = pt.x - cx
+    const dy = pt.y - cy
+    const cos = Math.cos(-(sel.angle || 0))
+    const sin = Math.sin(-(sel.angle || 0))
+    return { x: dx * cos - dy * sin, y: dx * sin + dy * cos }
+}
+
+function update_size_preview() {
+    const sz = Number(editor_size.value) || 8
+    const vis = Math.max(2, Math.min(24, sz * 0.68))
+    editor_size_dot.style.width = `${vis}px`
+    editor_size_dot.style.height = `${vis}px`
+    editor_size_dot.style.background = editor_color.value
+    editor_size_label.textContent = `${sz}px`
+}
+
+editor_size.addEventListener("input", update_size_preview)
+
+function hex_to_rgba(hex) {
+    const clean = hex.replace("#", "")
+    const r = Number.parseInt(clean.slice(0, 2), 16) || 0
+    const g = Number.parseInt(clean.slice(2, 4), 16) || 0
+    const b = Number.parseInt(clean.slice(4, 6), 16) || 0
+    return [r, g, b, 255]
+}
+
+function smart_flood_fill(sx, sy, fill_hex, tolerance = 88) {
+    const w = asset_canvas.width
+    const h = asset_canvas.height
+    const ix = Math.floor(sx)
+    const iy = Math.floor(sy)
+    if (ix < 0 || ix >= w || iy < 0 || iy >= h) return
+
+    const img_data = editor_ctx.getImageData(0, 0, w, h)
+    const data = img_data.data
+    const start_idx = (iy * w + ix) * 4
+    const sr = data[start_idx]
+    const sg = data[start_idx + 1]
+    const sb = data[start_idx + 2]
+    const sa = data[start_idx + 3]
+    const [fr, fg, fb, fa] = hex_to_rgba(fill_hex)
+
+    if (sa > 200 && Math.abs(sr - fr) <= 2 && Math.abs(sg - fg) <= 2 && Math.abs(sb - fb) <= 2) {
+        return
+    }
+
+    const dist = (idx) => {
+        if (sa < 20) return Math.abs(data[idx + 3] - sa) * 0.75
+        const dr = data[idx] - sr
+        const dg = data[idx + 1] - sg
+        const db = data[idx + 2] - sb
+        const da = data[idx + 3] - sa
+        return Math.sqrt(dr * dr * 0.3 + dg * dg * 0.59 + db * db * 0.11 + da * da * 0.35)
+    }
+
+    const visited = new Uint8Array(w * h)
+    const filled = new Uint8Array(w * h)
+    const stack = [iy * w + ix]
+    visited[iy * w + ix] = 1
+    const soft = tolerance * 1.55
+
+    while (stack.length) {
+        const pos = stack.pop()
+        const idx = pos * 4
+        const d = dist(idx)
+        if (d > soft) continue
+
+        // anti-aliased edge blending reaches cleanly through brush stroke edges
+        const blend = d <= tolerance ? 1 : 1 - (d - tolerance) / (soft - tolerance)
+        data[idx] = Math.round(data[idx] * (1 - blend) + fr * blend)
+        data[idx + 1] = Math.round(data[idx + 1] * (1 - blend) + fg * blend)
+        data[idx + 2] = Math.round(data[idx + 2] * (1 - blend) + fb * blend)
+        data[idx + 3] = Math.round(Math.max(data[idx + 3], fa * blend))
+        filled[pos] = 1
+
+        const x = pos % w
+        const y = (pos - x) / w
+        if (x > 0 && !visited[pos - 1]) { visited[pos - 1] = 1; stack.push(pos - 1) }
+        if (x < w - 1 && !visited[pos + 1]) { visited[pos + 1] = 1; stack.push(pos + 1) }
+        if (y > 0 && !visited[pos - w]) { visited[pos - w] = 1; stack.push(pos - w) }
+        if (y < h - 1 && !visited[pos + w]) { visited[pos + w] = 1; stack.push(pos + w) }
+    }
+
+    // 1px fringe pass closes tiny seam gaps against anti-aliased brush edges
+    for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+            const pos = y * w + x
+            if (filled[pos]) continue
+            const touches_fill =
+                (x > 0 && filled[pos - 1]) ||
+                (x < w - 1 && filled[pos + 1]) ||
+                (y > 0 && filled[pos - w]) ||
+                (y < h - 1 && filled[pos + w])
+            if (!touches_fill) continue
+            const idx = pos * 4
+            if (data[idx + 3] < 245) {
+                const a = Math.max(data[idx + 3], 180)
+                data[idx] = Math.round((data[idx] + fr * 2) / 3)
+                data[idx + 1] = Math.round((data[idx + 1] + fg * 2) / 3)
+                data[idx + 2] = Math.round((data[idx + 2] + fb * 2) / 3)
+                data[idx + 3] = a
+            }
+        }
+    }
+
+    editor_ctx.putImageData(img_data, 0, 0)
+}
+
+function select_whole_canvas() {
+    const w = asset_canvas.width
+    const h = asset_canvas.height
+    const data = editor_ctx.getImageData(0, 0, w, h).data
+
+    let min_x = w
+    let min_y = h
+    let max_x = -1
+    let max_y = -1
+    for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+            if (data[(y * w + x) * 4 + 3] > 8) {
+                if (x < min_x) min_x = x
+                if (x > max_x) max_x = x
+                if (y < min_y) min_y = y
+                if (y > max_y) max_y = y
+            }
+        }
+    }
+
+    if (max_x < min_x || max_y < min_y) {
+        return
+    }
+
+    const bw = max_x - min_x + 1
+    const bh = max_y - min_y + 1
+    const base = ensure_base_canvas()
+    const bctx = base.getContext("2d")
+    const lift = document.createElement("canvas")
+    lift.width = bw
+    lift.height = bh
+    lift.getContext("2d").drawImage(asset_canvas, min_x, min_y, bw, bh, 0, 0, bw, bh)
+
+    if (editor_undo_stack.length >= 25) editor_undo_stack.shift()
+    editor_undo_stack.push(asset_canvas.toDataURL("image/png"))
+    bctx.clearRect(0, 0, base.width, base.height)
+    bctx.drawImage(asset_canvas, 0, 0)
+    bctx.clearRect(min_x, min_y, bw, bh)
+
+    editor_sel = {
+        x: min_x,
+        y: min_y,
+        w: bw,
+        h: bh,
+        angle: 0,
+        img: lift,
+    }
+    editor_sel_mode = "ready"
+    redraw_with_selection()
+}
+
+function set_editor_tool(tool) {
+    if (editor_sel && tool !== "select") {
+        commit_selection()
+    }
+    editor_tool = tool
+    editor_erasing = tool === "erase"
+    editor_brush_btn.classList.toggle("tool-active", tool === "brush")
+    editor_erase_btn.classList.toggle("tool-active", tool === "erase")
+    editor_fill_btn.classList.toggle("tool-active", tool === "fill")
+    editor_select_btn.classList.toggle("tool-active", tool === "select")
+    if (editor_size_row) {
+        editor_size_row.classList.toggle("is-collapsed", tool !== "brush" && tool !== "erase")
+    }
+    if (editor_color_row) {
+        editor_color_row.classList.toggle("is-collapsed", tool !== "brush" && tool !== "fill")
+    }
+    if (tool === "select" && !editor_sel) {
+        select_whole_canvas()
+    }
+}
+
+function push_editor_undo() {
+    commit_selection()
+    if (editor_undo_stack.length >= 25) editor_undo_stack.shift()
+    editor_undo_stack.push(asset_canvas.toDataURL("image/png"))
+}
+
+function load_data_url_to_canvas(src) {
+    return new Promise((resolve) => {
+        const img = new Image()
+        img.onload = () => {
+            editor_ctx.clearRect(0, 0, asset_canvas.width, asset_canvas.height)
+            // fit image inside square preserving aspect ratio
+            const scale = Math.min(asset_canvas.width / img.width, asset_canvas.height / img.height)
+            const dw = img.width * scale
+            const dh = img.height * scale
+            const dx = (asset_canvas.width - dw) / 2
+            const dy = (asset_canvas.height - dh) / 2
+            editor_ctx.drawImage(img, dx, dy, dw, dh)
+            resolve()
+        }
+        img.onerror = resolve
+        img.src = src
+    })
+}
+
+async function open_asset_editor(edit_index = null) {
+    editor_edit_index = edit_index
+    editor_erasing = false
+    editor_brush_btn.classList.add("tool-active")
+    editor_erase_btn.classList.remove("tool-active")
+    editor_rmbg_btn.title = "remove background"
+    editor_undo_stack = []
+    editor_ctx.clearRect(0, 0, asset_canvas.width, asset_canvas.height)
+
+    if (typeof edit_index === "number" && pending_assets[edit_index]) {
+        const item = pending_assets[edit_index]
+        editor_desc.value = item.description || ""
+        const src = item.data_url || (item.path ? `file:///${item.path.replace(/\\/g, "/")}` : "")
+        if (src) await load_data_url_to_canvas(src)
+    } else {
+        editor_desc.value = ""
+    }
+
+    asset_editor_modal.hidden = false
+}
+
+function get_canvas_pt(e) {
+    const rect = asset_canvas.getBoundingClientRect()
+    return {
+        x: ((e.clientX - rect.left) / rect.width) * asset_canvas.width,
+        y: ((e.clientY - rect.top) / rect.height) * asset_canvas.height,
+    }
+}
+
+window.addEventListener("pointerdown", (e) => {
+    if (asset_editor_modal.hidden || editor_tool !== "select" || !editor_sel || editor_sel_mode === "marquee") return
+    const pt = get_canvas_pt(e)
+    const loc = pt_to_sel_local(pt, editor_sel)
+    if (Math.hypot(loc.x, loc.y - (-editor_sel.h / 2 - 22)) <= 12) {
+        e.preventDefault()
+        editor_sel_mode = "rotate"
+        editor_sel_handle = null
+        editor_sel_start = pt
+        editor_sel_snap = { ...editor_sel }
+        return
+    }
+    for (const h of get_sel_handles(editor_sel)) {
+        if (Math.hypot(loc.x - h.x, loc.y - h.y) <= 10) {
+            e.preventDefault()
+            editor_sel_mode = "resize"
+            editor_sel_handle = h.name
+            editor_sel_start = pt
+            editor_sel_snap = { ...editor_sel }
+            return
+        }
+    }
+})
+
+asset_canvas.addEventListener("pointerdown", (e) => {
+    const pt = get_canvas_pt(e)
+
+    if (editor_tool === "fill") {
+        push_editor_undo()
+        smart_flood_fill(pt.x, pt.y, editor_color.value)
+        return
+    }
+
+    if (editor_tool === "select") {
+        if (editor_sel && editor_sel_mode !== "marquee") {
+            const loc = pt_to_sel_local(pt, editor_sel)
+            // rotate handle
+            if (Math.hypot(loc.x, loc.y - (-editor_sel.h / 2 - 22)) <= 12) {
+                editor_sel_mode = "rotate"
+                editor_sel_handle = null
+                editor_sel_start = pt
+                editor_sel_snap = { ...editor_sel }
+                return
+            }
+            // 8 resize handles
+            for (const h of get_sel_handles(editor_sel)) {
+                if (Math.hypot(loc.x - h.x, loc.y - h.y) <= 10) {
+                    editor_sel_mode = "resize"
+                    editor_sel_handle = h.name
+                    editor_sel_start = pt
+                    editor_sel_snap = { ...editor_sel }
+                    return
+                }
+            }
+            // move inside
+            if (Math.abs(loc.x) <= editor_sel.w / 2 && Math.abs(loc.y) <= editor_sel.h / 2) {
+                editor_sel_mode = "move"
+                editor_sel_handle = null
+                editor_sel_start = pt
+                editor_sel_snap = { ...editor_sel }
+                return
+            }
+            commit_selection()
+        }
+
+        // start marquee selection
+        const base = ensure_base_canvas()
+        base.getContext("2d").clearRect(0, 0, base.width, base.height)
+        base.getContext("2d").drawImage(asset_canvas, 0, 0)
+        editor_sel = { x: pt.x, y: pt.y, w: 0, h: 0, angle: 0, img: null }
+        editor_sel_mode = "marquee"
+        editor_sel_start = pt
+        return
+    }
+
+    push_editor_undo()
+    editor_drawing = true
+    editor_last_pt = pt
+    editor_ctx.save()
+    editor_ctx.globalCompositeOperation = editor_erasing ? "destination-out" : "source-over"
+    editor_ctx.fillStyle = editor_color.value
+    editor_ctx.beginPath()
+    editor_ctx.arc(editor_last_pt.x, editor_last_pt.y, Number(editor_size.value) / 2, 0, Math.PI * 2)
+    editor_ctx.fill()
+    editor_ctx.restore()
+})
+
+window.addEventListener("pointermove", (e) => {
+    if (asset_editor_modal.hidden) return
+    const pt = get_canvas_pt(e)
+    if (editor_tool === "select" && editor_sel && editor_sel_mode && editor_sel_mode !== "ready") {
+        if (editor_sel_mode === "marquee") {
+            editor_sel.x = Math.min(editor_sel_start.x, pt.x)
+            editor_sel.y = Math.min(editor_sel_start.y, pt.y)
+            editor_sel.w = Math.abs(pt.x - editor_sel_start.x)
+            editor_sel.h = Math.abs(pt.y - editor_sel_start.y)
+        } else if (editor_sel_mode === "move") {
+            let dx = pt.x - editor_sel_start.x
+            let dy = pt.y - editor_sel_start.y
+            if (e.shiftKey) {
+                if (Math.abs(dx) >= Math.abs(dy)) dy = 0
+                else dx = 0
+            }
+            editor_sel.x = editor_sel_snap.x + dx
+            editor_sel.y = editor_sel_snap.y + dy
+        } else if (editor_sel_mode === "resize") {
+            const dx = pt.x - editor_sel_start.x
+            const dy = pt.y - editor_sel_start.y
+            const h = editor_sel_handle || "se"
+            let nx = editor_sel_snap.x
+            let ny = editor_sel_snap.y
+            let nw = editor_sel_snap.w
+            let nh = editor_sel_snap.h
+
+            if (h.includes("e")) nw = Math.max(8, editor_sel_snap.w + dx)
+            if (h.includes("s")) nh = Math.max(8, editor_sel_snap.h + dy)
+            if (h.includes("w")) {
+                nw = Math.max(8, editor_sel_snap.w - dx)
+                nx = editor_sel_snap.x + (editor_sel_snap.w - nw)
+            }
+            if (h.includes("n")) {
+                nh = Math.max(8, editor_sel_snap.h - dy)
+                ny = editor_sel_snap.y + (editor_sel_snap.h - nh)
+            }
+
+            if (e.shiftKey && h.length === 2 && editor_sel_snap.w > 0 && editor_sel_snap.h > 0) {
+                const ratio = editor_sel_snap.w / editor_sel_snap.h
+                if (Math.abs(dx) >= Math.abs(dy)) {
+                    const prev_h = nh
+                    nh = Math.max(8, nw / ratio)
+                    if (h.includes("n")) ny += prev_h - nh
+                } else {
+                    const prev_w = nw
+                    nw = Math.max(8, nh * ratio)
+                    if (h.includes("w")) nx += prev_w - nw
+                }
+            }
+
+            editor_sel.x = nx
+            editor_sel.y = ny
+            editor_sel.w = nw
+            editor_sel.h = nh
+        } else if (editor_sel_mode === "rotate") {
+            const cx = editor_sel_snap.x + editor_sel_snap.w / 2
+            const cy = editor_sel_snap.y + editor_sel_snap.h / 2
+            let angle = Math.atan2(pt.y - cy, pt.x - cx) + Math.PI / 2
+            if (e.shiftKey) {
+                const step = Math.PI / 12
+                angle = Math.round(angle / step) * step
+            }
+            editor_sel.angle = angle
+        }
+        redraw_with_selection()
+        return
+    }
+
+    if (!editor_drawing || !editor_last_pt) return
+    editor_ctx.save()
+    editor_ctx.globalCompositeOperation = editor_erasing ? "destination-out" : "source-over"
+    editor_ctx.strokeStyle = editor_color.value
+    editor_ctx.lineWidth = Number(editor_size.value)
+    editor_ctx.lineCap = "round"
+    editor_ctx.lineJoin = "round"
+    editor_ctx.beginPath()
+    editor_ctx.moveTo(editor_last_pt.x, editor_last_pt.y)
+    editor_ctx.lineTo(pt.x, pt.y)
+    editor_ctx.stroke()
+    editor_ctx.restore()
+    editor_last_pt = pt
+})
+
+window.addEventListener("pointerup", () => {
+    if (editor_sel && editor_sel_mode === "marquee") {
+        if (editor_sel.w < 4 || editor_sel.h < 4) {
+            editor_sel = null
+            editor_sel_mode = null
+            return
+        }
+        // lift marquee region into floating canvas
+        const base = ensure_base_canvas()
+        if (editor_undo_stack.length >= 25) editor_undo_stack.shift()
+        editor_undo_stack.push(base.toDataURL("image/png"))
+        const lift = document.createElement("canvas")
+        lift.width = Math.max(1, Math.round(editor_sel.w))
+        lift.height = Math.max(1, Math.round(editor_sel.h))
+        lift.getContext("2d").drawImage(
+            base,
+            editor_sel.x, editor_sel.y, editor_sel.w, editor_sel.h,
+            0, 0, lift.width, lift.height
+        )
+        base.getContext("2d").clearRect(editor_sel.x, editor_sel.y, editor_sel.w, editor_sel.h)
+        editor_sel.img = lift
+        editor_sel_mode = "ready"
+        redraw_with_selection()
+        return
+    }
+    if (editor_sel_mode === "move" || editor_sel_mode === "resize" || editor_sel_mode === "rotate") {
+        editor_sel_mode = "ready"
+        return
+    }
+    editor_drawing = false
+    editor_last_pt = null
+})
+
+const palette_colors = [
+    "#f0eeeb", "#c7c4be", "#8c8982", "#4a4844", "#161514",
+    "#eb6150", "#c93b2b", "#ffaa00", "#f6f669", "#81b64c",
+    "#4b7a32", "#4ecdc4", "#52b0dc", "#2c6ea8", "#9b72cf",
+    "#6b439e", "#f08fb5", "#d9b98c", "#8c5a32", "#4a2e19",
+]
+
+function set_editor_color(hex) {
+    editor_color.value = hex
+    editor_current_swatch.style.background = hex
+    update_size_preview()
+    if (editor_tool === "erase" || editor_tool === "select") {
+        set_editor_tool("brush")
+    }
+    for (const s of editor_palette.querySelectorAll(".swatch-btn")) {
+        s.classList.toggle("selected", s.dataset.color === hex)
+    }
+}
+
+for (const hex of palette_colors) {
+    const sw = document.createElement("button")
+    sw.type = "button"
+    sw.className = `swatch-btn${hex === editor_color.value ? " selected" : ""}`
+    sw.style.background = hex
+    sw.dataset.color = hex
+    sw.title = hex
+    sw.addEventListener("click", () => set_editor_color(hex))
+    editor_palette.appendChild(sw)
+}
+
+editor_color.addEventListener("input", () => set_editor_color(editor_color.value))
+editor_brush_btn.addEventListener("click", () => set_editor_tool("brush"))
+editor_erase_btn.addEventListener("click", () => set_editor_tool("erase"))
+editor_fill_btn.addEventListener("click", () => set_editor_tool("fill"))
+editor_select_btn.addEventListener("click", () => set_editor_tool("select"))
+update_size_preview()
+
+editor_undo_btn.addEventListener("click", async () => {
+    editor_sel = null
+    editor_sel_mode = null
+    const prev = editor_undo_stack.pop()
+    if (!prev) return
+    await load_data_url_to_canvas(prev)
+})
+
+window.addEventListener("paste", async (e) => {
+    if (asset_editor_modal.hidden) return
+    const items = Array.from((e.clipboardData && e.clipboardData.items) || [])
+    const img_item = items.find((it) => it.type && it.type.startsWith("image/"))
+    if (!img_item) return
+    const file = img_item.getAsFile()
+    if (!file) return
+    e.preventDefault()
+
+    try {
+        const data_url = await read_file_data_url(file)
+        const img = await new Promise((resolve, reject) => {
+            const i = new Image()
+            i.onload = () => resolve(i)
+            i.onerror = reject
+            i.src = data_url
+        })
+
+        commit_selection()
+        const base = ensure_base_canvas()
+        if (editor_undo_stack.length >= 25) editor_undo_stack.shift()
+        editor_undo_stack.push(asset_canvas.toDataURL("image/png"))
+        base.getContext("2d").clearRect(0, 0, base.width, base.height)
+        base.getContext("2d").drawImage(asset_canvas, 0, 0)
+
+        const scale = Math.min(1, asset_canvas.width / img.width, asset_canvas.height / img.height)
+        const dw = Math.max(8, Math.round(img.width * scale))
+        const dh = Math.max(8, Math.round(img.height * scale))
+        const lift = document.createElement("canvas")
+        lift.width = dw
+        lift.height = dh
+        lift.getContext("2d").drawImage(img, 0, 0, dw, dh)
+
+        editor_sel = {
+            x: (asset_canvas.width - dw) / 2,
+            y: (asset_canvas.height - dh) / 2,
+            w: dw,
+            h: dh,
+            angle: 0,
+            img: lift,
+        }
+        editor_sel_mode = "ready"
+        set_editor_tool("select")
+        redraw_with_selection()
+    } catch (err) {
+        console.error("paste image failed", err)
+    }
+})
+
+window.addEventListener("keydown", (e) => {
+    if (asset_editor_modal.hidden) return
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault()
+        editor_undo_btn.click()
+    } else if (e.key === "Enter" && editor_sel && document.activeElement !== editor_desc) {
+        commit_selection()
+    } else if ((e.key === "Delete" || e.key === "Backspace") && editor_sel && document.activeElement !== editor_desc) {
+        editor_sel = null
+        editor_sel_mode = null
+        redraw_with_selection()
+    }
+})
+
+editor_clear_btn.addEventListener("click", () => {
+    push_editor_undo()
+    editor_ctx.clearRect(0, 0, asset_canvas.width, asset_canvas.height)
+})
+
+editor_rmbg_btn.addEventListener("click", async () => {
+    if (!window.pywebview || !window.pywebview.api.remove_image_bg) return
+    editor_rmbg_btn.disabled = true
+
+    if (editor_sel && editor_sel.img && editor_sel_mode !== "marquee") {
+        const sel_data_url = editor_sel.img.toDataURL("image/png")
+        const res = await window.pywebview.api.remove_image_bg({ data_url: sel_data_url })
+        if (res && res.ok && res.data_url) {
+            const img = await new Promise((resolve, reject) => {
+                const i = new Image()
+                i.onload = () => resolve(i)
+                i.onerror = reject
+                i.src = res.data_url
+            })
+            const next_lift = document.createElement("canvas")
+            next_lift.width = img.width
+            next_lift.height = img.height
+            next_lift.getContext("2d").drawImage(img, 0, 0)
+            editor_sel.img = next_lift
+            redraw_with_selection()
+        }
+        editor_rmbg_btn.disabled = false
+        return
+    }
+
+    push_editor_undo()
+    const data_url = asset_canvas.toDataURL("image/png")
+    const res = await window.pywebview.api.remove_image_bg({ data_url })
+    if (res && res.ok && res.data_url) {
+        await load_data_url_to_canvas(res.data_url)
+    }
+    editor_rmbg_btn.disabled = false
+})
+
+async function open_asset_editor_for_new(item) {
+    editor_edit_index = null
+    editor_erasing = false
+    editor_brush_btn.classList.add("tool-active")
+    editor_erase_btn.classList.remove("tool-active")
+    editor_undo_stack = []
+    editor_desc.value = item.description || ""
+    editor_ctx.clearRect(0, 0, asset_canvas.width, asset_canvas.height)
+    const src = item.data_url || item.preview_url || (item.path ? `file:///${item.path.replace(/\\/g, "/")}` : "")
+    if (src) await load_data_url_to_canvas(src)
+    asset_editor_modal.hidden = false
+    editor_desc.focus()
+}
+
+editor_cancel_btn.addEventListener("click", () => {
+    asset_editor_modal.hidden = true
+    if (current_naming_asset) {
+        process_next_asset_in_queue()
+    }
+})
+
+editor_save_btn.addEventListener("click", () => {
+    const desc = editor_desc.value.trim()
+    if (!desc) {
+        editor_desc.style.borderColor = "#eb6150"
+        editor_desc.placeholder = "description is required"
+        editor_desc.focus()
+        setTimeout(() => { editor_desc.style.borderColor = "" }, 1200)
+        return
+    }
+    commit_selection()
+    const data_url = asset_canvas.toDataURL("image/png")
+    if (typeof editor_edit_index === "number" && pending_assets[editor_edit_index]) {
+        const target = pending_assets[editor_edit_index]
+        const { base } = split_name_ext(target.filename)
+        target.filename = `${base}.png`
+        target.data_url = data_url
+        target.path = ""
+        target.description = desc
+    } else {
+        pending_assets.push({
+            filename: make_auto_filename(".png"),
+            description: desc,
+            data_url,
+            path: "",
+        })
+    }
+    asset_editor_modal.hidden = true
+    render_pending_assets()
+    if (current_naming_asset) {
+        process_next_asset_in_queue()
+    }
+})
+
+draw_asset_btn.addEventListener("click", () => open_asset_editor(null))
+
+create_mod_btn.addEventListener("click", () => {
+    reset_create_form()
+    mods_screen.hidden = true
+    create_mod_screen.hidden = false
+})
+
+cancel_create_mod_btn.addEventListener("click", () => {
+    create_mod_screen.hidden = true
+    mods_screen.hidden = false
+})
+
+create_back_btn.addEventListener("click", () => {
+    stop_mod_watcher()
+    create_mod_screen.hidden = true
+    mods_screen.hidden = false
+})
+
+test_created_mod_btn.addEventListener("click", () => {
+    const id = create_mod_id.value || last_created_folder
+    if (!id) return
+    stop_mod_watcher()
+    if (!enabled_mod_ids.includes(id)) {
+        enabled_mod_ids.push(id)
+        save_enabled_mods()
+        try { sessionStorage.setItem("cc_test_mod", id) } catch {}
+        window.location.reload()
+        return
+    }
+    run_mod_test(id)
+})
+
+create_mod_name.addEventListener("input", () => {
+    if (!editing_mod_mode) {
+        create_mod_id.value = slugify_mod_id(create_mod_name.value)
+    }
+})
+
+pick_mod_icon_btn.addEventListener("click", async () => {
+    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.pick_mod_icon) return
+    const res = await window.pywebview.api.pick_mod_icon()
+    if (res && res.path) {
+        pending_icon_path = res.path
+        create_mod_icon.src = res.preview_url
+    }
+})
+
+pick_mod_assets_btn.addEventListener("click", async () => {
+    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.pick_mod_assets) return
+    const picked = await window.pywebview.api.pick_mod_assets()
+    if (Array.isArray(picked) && picked.length) {
+        for (const item of picked) {
+            asset_queue.push({
+                filename: item.filename,
+                path: item.path,
+                preview_url: `file:///${item.path.replace(/\\/g, "/")}`,
+                data_url: "",
+            })
+        }
+        if (!current_naming_asset) {
+            process_next_asset_in_queue()
+        }
+    }
+})
+
+const ide_icons = {
+    antigravity: `<svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 3 21 19 12 15 3 19 12 3"/></svg>`,
+    cursor: `<svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3l14 9-7 2-3 7-4-18z"/></svg>`,
+    folder: `<svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>`,
+}
+
+async function render_ide_buttons(folder) {
+    open_ide_row.innerHTML = ""
+    let ides = []
+    if (window.pywebview && window.pywebview.api && window.pywebview.api.detect_ides) {
+        try { ides = await window.pywebview.api.detect_ides() } catch {}
+    }
+    if (!ides.length) {
+        const btn = document.createElement("button")
+        btn.type = "button"
+        btn.className = "btn btn-icon-row full-w"
+        btn.innerHTML = `${ide_icons.folder}<span>open folder</span>`
+        btn.addEventListener("click", () => {
+            window.pywebview.api.open_mod_folder(folder)
+        })
+        open_ide_row.appendChild(btn)
+        return
+    }
+    for (const ide of ides) {
+        const btn = document.createElement("button")
+        btn.type = "button"
+        btn.className = "btn btn-icon-row full-w"
+        const icon = ide_icons[ide.id] || ide_icons.folder
+        btn.innerHTML = `${icon}<span>open in ${ide.name}</span>`
+        btn.addEventListener("click", () => {
+            window.pywebview.api.open_mod_in_ide(folder, ide.id)
+        })
+        open_ide_row.appendChild(btn)
+    }
+}
+
+submit_create_mod_btn.addEventListener("click", async () => {
+    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.create_mod) return
+    const res = await window.pywebview.api.create_mod({
+        name: create_mod_name.value,
+        id: create_mod_id.value,
+        author: editing_mod_mode ? create_mod_author.value : ((typeof my_profile !== "undefined" && my_profile.name) || ""),
+        author_avatar: (!editing_mod_mode && typeof my_profile !== "undefined" && my_profile.avatar) ? my_profile.avatar : "",
+        version: create_mod_version.value,
+        rules: create_mod_rules.value,
+        icon_path: pending_icon_path,
+        assets: pending_assets,
+        is_edit: editing_mod_mode,
+    })
+    if (!res || !res.ok) {
+        submit_create_mod_btn.textContent = (res && res.error) || "failed"
+        setTimeout(() => { submit_create_mod_btn.textContent = editing_mod_mode ? "save template changes" : "create mod template" }, 1400)
+        return
+    }
+    last_created_folder = res.folder
+    if (!editing_mod_mode) {
+        set_mod_state_badge(false, true)
+    }
+    start_mod_watcher(res.folder)
+    if (!enabled_mod_ids.includes(res.id)) {
+        enabled_mod_ids.push(res.id)
+        save_enabled_mods()
+    }
+    create_result_text.textContent = editing_mod_mode
+        ? `updated mods/${res.folder} AGENTS.md (v${create_mod_version.value})`
+        : `created mods/${res.folder} with AGENTS.md`
+    create_steps_el.innerHTML = editing_mod_mode
+        ? `<li>click an IDE above to reopen your mod folder</li><li>ask the AI agent to update the mod (it sees the update notice in <code>AGENTS.md</code>)</li>`
+        : `<li>click an IDE above to open your mod folder</li><li>ask the AI agent to build the mod (it reads <code>AGENTS.md</code>)</li>`
+    cancel_create_mod_btn.hidden = true
+    submit_create_mod_btn.hidden = true
+    create_mod_result.hidden = false
+    render_ide_buttons(res.folder)
+})
