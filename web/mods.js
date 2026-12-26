@@ -429,8 +429,20 @@ register_net_event("mod_sync_request", async () => {
             total_bytes += packed.b64.length
         }
     }
+
+    mod_sync_title.textContent = "syncing mods"
+    mod_sync_desc.textContent = `opponent is downloading ${bundles.length} mod(s)...`
+    mod_sync_list.innerHTML = ""
+    mod_sync_buttons.hidden = true
+    mod_sync_progress_wrap.hidden = false
+    mod_sync_progress_bar.style.width = "0%"
+    mod_sync_progress_text.textContent = "0%"
+    mod_sync_modal.hidden = false
+
     send_net_event("mod_sync_start", { total_bytes, total_mods: bundles.length })
 
+    let sent_bytes = 0
+    const safe_total = Math.max(1, total_bytes)
     for (const b of bundles) {
         const total_chunks = Math.max(1, Math.ceil(b.b64.length / chunk_size))
         for (let i = 0; i < total_chunks; i++) {
@@ -443,11 +455,16 @@ register_net_event("mod_sync_request", async () => {
                 total_chunks,
                 data: slice,
             })
+            sent_bytes += slice.length
+            const pct = Math.min(100, Math.round((sent_bytes / safe_total) * 100))
+            mod_sync_progress_bar.style.width = `${pct}%`
+            mod_sync_progress_text.textContent = `${pct}%`
             // brief yield keeps ui and webrtc buffer responsive
             await new Promise((r) => setTimeout(r, 8))
         }
     }
     send_net_event("mod_sync_done", {})
+    mod_sync_modal.hidden = true
 })
 
 register_net_event("mod_sync_start", (payload) => {
@@ -699,6 +716,7 @@ const test_created_mod_btn = document.getElementById("test-created-mod-btn")
 
 let pending_icon_path = ""
 let pending_assets = []
+let saved_prompt_text = ""
 let asset_queue = []
 let current_naming_asset = null
 let last_created_folder = ""
@@ -1026,6 +1044,7 @@ function restore_create_mod_session() {
 
 function set_mod_state_badge(has_code, visible = true) {
     mod_state_badge.hidden = !visible
+    saved_prompt_text = create_mod_rules.value
     test_created_mod_btn.hidden = !has_code
     if (has_code) {
         mod_state_badge.className = "mod-state-badge ready"
@@ -1909,14 +1928,16 @@ test_created_mod_btn.addEventListener("click", () => {
     const id = create_mod_id.value || last_created_folder
     if (!id) return
     stop_mod_watcher()
-    if (!enabled_mod_ids.includes(id)) {
-        enabled_mod_ids.push(id)
-        save_enabled_mods()
-        try { sessionStorage.setItem("cc_test_mod", id) } catch {}
-        window.location.reload()
-        return
+    try { sessionStorage.setItem("cc_test_mod", id) } catch {}
+    window.location.reload()
+})
+
+create_mod_rules.addEventListener("input", () => {
+    if (create_mod_rules.value !== saved_prompt_text) {
+        test_created_mod_btn.hidden = true
+    } else if (mod_state_badge.classList.contains("ready")) {
+        test_created_mod_btn.hidden = false
     }
-    run_mod_test(id)
 })
 
 create_mod_name.addEventListener("input", () => {

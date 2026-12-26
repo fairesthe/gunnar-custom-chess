@@ -12,6 +12,7 @@ save.lock
 
 # generated / downloaded runtime files
 models/
+mods/
 mods_temp/
 dist/
 *.log

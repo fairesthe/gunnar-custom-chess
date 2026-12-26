@@ -405,7 +405,7 @@ class api:
             return []
         return [{"path": p, "filename": os.path.basename(p)} for p in result]
 
-    def _build_agents_md(self, manifest, safe_id, rules, copied_assets, asset_descs=None, is_edit=False, using_default_icon=False):
+    def _build_agents_md(self, manifest, safe_id, rules, copied_assets, asset_descs=None, is_edit=False, using_default_icon=False, prompt_changed=False):
         asset_descs = asset_descs or {}
         if copied_assets:
             lines = []
@@ -424,7 +424,12 @@ class api:
 
         update_notice = (
             f"> **UPDATE NOTICE:** This mod template was updated (now version `{manifest['version']}`). "
-            f"Update the existing `mod.js` and `mod.css` to match the Rules & Goal and Available Mod Assets below, "
+            + (
+                "The **Rules & Goal (prompt) HAVE CHANGED** since the previous version. "
+                if prompt_changed
+                else ""
+            )
+            + f"Update the existing `mod.js` and `mod.css` to match the Rules & Goal and Available Mod Assets below, "
             f"then re-pack with `python tools/pack_mod.py {safe_id}`.\n\n"
             if is_edit
             else ""
@@ -581,7 +586,17 @@ class api:
         with open(manifest_path, "w", encoding="utf-8") as f:
             json.dump(manifest, f, indent=4)
 
-        with open(os.path.join(target_dir, "mod_template.json"), "w", encoding="utf-8") as f:
+        tpl_path = os.path.join(target_dir, "mod_template.json")
+        prev_rules = ""
+        if is_edit and os.path.isfile(tpl_path):
+            try:
+                with open(tpl_path, "r", encoding="utf-8") as f:
+                    prev_rules = str(json.load(f).get("rules") or "")
+            except Exception:
+                prev_rules = ""
+        prompt_changed = bool(is_edit and prev_rules.strip() != rules.strip())
+
+        with open(tpl_path, "w", encoding="utf-8") as f:
             json.dump({"rules": rules, "asset_descs": asset_descs}, f, indent=2)
 
         mod_js_path = os.path.join(target_dir, "mod.js")
@@ -601,7 +616,7 @@ class api:
                 f.write(f"/* styles for {manifest['name']} */\n")
 
         with open(os.path.join(target_dir, "AGENTS.md"), "w", encoding="utf-8") as f:
-            f.write(self._build_agents_md(manifest, safe_id, rules, copied_assets, asset_descs=asset_descs, is_edit=is_edit, using_default_icon=using_default_icon))
+            f.write(self._build_agents_md(manifest, safe_id, rules, copied_assets, asset_descs=asset_descs, is_edit=is_edit, using_default_icon=using_default_icon, prompt_changed=prompt_changed))
 
         return {"ok": True, "id": safe_id, "folder": safe_id}
 
@@ -792,7 +807,7 @@ class api:
         return True
 
     def check_for_update(self):
-        return check_for_update_any()
+        return _cached_update
 
     def apply_update(self):
         res = apply_update_any()
@@ -959,11 +974,25 @@ def apply_update_any():
     return pull_zip_update()
 
 
+_cached_update = {"available": False}
+_update_checked = False
+
+
+def start_update_check_bg():
+    import threading
+    def worker():
+        global _cached_update, _update_checked
+        _cached_update = check_for_update_any()
+        _update_checked = True
+    threading.Thread(target=worker, daemon=True).start()
+
+
 def main():
     global _app_window
     acquire_save_lock()
     api().clear_temp_mods()
     set_windows_app_id()
+    start_update_check_bg()
     html_path = get_asset_path("index.html")
     icon_path = get_asset_path("assets", "pawn.ico")
     js_api = api()

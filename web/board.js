@@ -589,6 +589,7 @@ function can_pick_up(piece) {
         if (piece.color !== net_state.color) return false
         if (get_turn() !== net_state.color) return false
     }
+
     return true
 }
 
@@ -601,6 +602,21 @@ function update_turn_ui() {
     render_clocks()
 }
 
+function is_premove_turn(piece) {
+    if (!piece || game_over || paused) return false
+    if (net_state.status !== "connected") return false
+    if (history_index !== history.length - 1) return false
+    return piece.color === net_state.color && get_turn() !== net_state.color
+}
+
+let pending_premove = null
+
+function clear_premove() {
+    if (!pending_premove) return
+    pending_premove = null
+    render_board()
+}
+
 function can_move(piece, from, to, is_remote = false) {
     if (!piece || game_over || paused) return false
     if (is_same_sq(from, to)) return false
@@ -608,6 +624,11 @@ function can_move(piece, from, to, is_remote = false) {
     // local sandbox follows legal moves unless free-move is checked
     if (!in_online_game && net_state.status !== "connected" && sandbox_free_move) {
         return true
+    }
+
+    // lock the board while disconnected during an online game
+    if (!is_remote && in_online_game && net_state.status !== "connected") {
+        return false
     }
 
     if (!is_remote && net_state.status === "connected") {
@@ -720,6 +741,14 @@ function move_piece(from, to, animate = false, is_remote = false, promotion = nu
     }
 
     const piece = grid[from.row][from.col]
+    // queue premove when dragging or clicking our own piece on opponent turn
+    if (!is_remote && is_premove_turn(piece) && !is_same_sq(from, to)) {
+        pending_premove = { from: { row: from.row, col: from.col }, to: { row: to.row, col: to.col } }
+        selected = null
+        legal_moves = []
+        render_board()
+        return true
+    }
     if (!can_move(piece, from, to, is_remote)) return false
 
     const is_promo = piece.type === "p" && (to.row === 0 || to.row === 7)
@@ -830,6 +859,12 @@ function move_piece(from, to, animate = false, is_remote = false, promotion = nu
         }
     }
 
+    if (is_remote && !game_over && !paused && pending_premove && get_turn() === net_state.color) {
+        const pm = pending_premove
+        pending_premove = null
+        move_piece(pm.from, pm.to, true, false, null)
+    }
+
     return true
 }
 
@@ -914,9 +949,16 @@ function toggle_arrow(from, to, color) {
 }
 
 function reset_board(is_remote = false) {
+    if (typeof testing_mod_folder !== "undefined") {
+        testing_mod_folder = ""
+    }
+    if (typeof back_to_mod_btn !== "undefined" && back_to_mod_btn) {
+        back_to_mod_btn.hidden = true
+    }
     grid = build_start_position()
     selected = null
     last_move = null
+    pending_premove = null
     set_paused(false, true)
     history = [{ grid: clone_grid(grid), last_move: null, move: null }]
     history_index = 0
@@ -1012,6 +1054,10 @@ function render_board() {
 
             if (last_move && (is_same_sq(last_move.from, { row, col }) || is_same_sq(last_move.to, { row, col }))) {
                 sq_el.classList.add("last-move")
+            }
+
+            if (pending_premove && (is_same_sq(pending_premove.from, { row, col }) || is_same_sq(pending_premove.to, { row, col }))) {
+                sq_el.classList.add("sq-premove")
             }
 
             if (is_same_sq(selected, { row, col })) {
