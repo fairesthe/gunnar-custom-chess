@@ -2603,17 +2603,41 @@ function get_enabled_mod_manifest() {
 
 let union_rx_buffers = {}
 let union_rx_meta = {}
+let union_local_sent = false
+let union_peer_done = false
+
+function try_finish_union_sync() {
+    if (!union_local_sent || !union_peer_done) return
+    if (mod_sync_modal) mod_sync_modal.hidden = true
+    if (typeof show_game_screen === "function") {
+        show_game_screen()
+    } else {
+        if (typeof title_screen !== "undefined" && title_screen) title_screen.hidden = true
+        if (typeof game_screen !== "undefined" && game_screen) game_screen.hidden = false
+    }
+}
 
 if (typeof register_net_event === "function") {
     register_net_event("mod_union_hello", async (payload) => {
-        if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.pack_mod_base64) return
+        if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.pack_mod_base64) {
+            union_local_sent = true
+            send_net_event("mod_union_done", {})
+            try_finish_union_sync()
+            return
+        }
         const peer_mods = Array.isArray(payload && payload.mods) ? payload.mods : []
         const peer_map = new Map(peer_mods.map((m) => [m.id, m.version || "0"]))
         const to_send = get_enabled_mod_manifest().filter((m) => {
             if (!peer_map.has(m.id)) return true
             return compare_mod_versions(m.version, peer_map.get(m.id)) > 0
         })
-        if (!to_send.length) return
+        if (to_send.length && mod_sync_modal) {
+            mod_sync_title.textContent = "syncing mods"
+            mod_sync_desc.textContent = `sending ${to_send.length} mod(s)...`
+            mod_sync_buttons.hidden = true
+            mod_sync_progress_wrap.hidden = false
+            mod_sync_modal.hidden = false
+        }
         for (const m of to_send) {
             const packed = await window.pywebview.api.pack_mod_base64(m.folder)
             if (!packed || !packed.ok) continue
@@ -2631,7 +2655,9 @@ if (typeof register_net_event === "function") {
                 await new Promise((r) => setTimeout(r, 8))
             }
         }
+        union_local_sent = true
         send_net_event("mod_union_done", {})
+        try_finish_union_sync()
     })
 
     register_net_event("mod_union_chunk", (payload) => {
@@ -2644,23 +2670,30 @@ if (typeof register_net_event === "function") {
     })
 
     register_net_event("mod_union_done", async () => {
-        if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.install_temp_mod) return
-        for (const [mod_id, parts] of Object.entries(union_rx_buffers)) {
-            const b64 = parts.join("")
-            await window.pywebview.api.install_temp_mod(b64, mod_id)
+        if (window.pywebview && window.pywebview.api && window.pywebview.api.install_temp_mod) {
+            for (const [mod_id, parts] of Object.entries(union_rx_buffers)) {
+                const b64 = parts.join("")
+                await window.pywebview.api.install_temp_mod(b64, mod_id)
+            }
+            union_rx_buffers = {}
+            union_rx_meta = {}
+            if (window.pywebview.api.list_temp_mods) {
+                temp_mods_loaded = await window.pywebview.api.list_temp_mods()
+                if (typeof update_active_mods_btn === "function") update_active_mods_btn()
+            }
         }
-        union_rx_buffers = {}
-        union_rx_meta = {}
-        if (window.pywebview.api.list_temp_mods) {
-            temp_mods_loaded = await window.pywebview.api.list_temp_mods()
-            if (typeof update_active_mods_btn === "function") update_active_mods_btn()
-        }
+        union_peer_done = true
+        try_finish_union_sync()
     })
 }
 
 if (typeof on_net_status === "function") {
     on_net_status((status) => {
         if (status === "connected") {
+            union_rx_buffers = {}
+            union_rx_meta = {}
+            union_local_sent = false
+            union_peer_done = false
             send_net_event("mod_union_hello", { mods: get_enabled_mod_manifest() })
         }
     })
