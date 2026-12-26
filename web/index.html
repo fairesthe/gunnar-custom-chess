@@ -592,26 +592,38 @@
             const btn = document.getElementById("title-update-btn")
             const ver_el = document.getElementById("title-version")
             if (!btn || !window.pywebview || !window.pywebview.api || !window.pywebview.api.check_for_update) return
-            try {
-                const info = await window.pywebview.api.check_for_update()
-                if (ver_el && info && info.local_count) {
-                    ver_el.textContent = `v${info.local_count}`
-                    ver_el.hidden = false
-                }
-                if (!info || !info.available) return
-                const n = Number(info.behind) || 1
-                btn.textContent = n === 1 ? "update available (1)" : `update available (${n})`
-                btn.hidden = false
-                btn.addEventListener("click", async () => {
-                    btn.disabled = true
-                    btn.textContent = "updating..."
-                    const res = await window.pywebview.api.apply_update()
-                    if (!res || !res.ok) {
-                        btn.disabled = false
-                        btn.textContent = "update failed"
+            let bound_click = false
+            async function poll(tries = 0) {
+                try {
+                    const info = await window.pywebview.api.check_for_update()
+                    if (ver_el && info && info.local_count) {
+                        ver_el.textContent = `v${info.local_count}`
+                        ver_el.hidden = false
                     }
-                })
-            } catch {}
+                    if (info && info.available) {
+                        const n = Number(info.behind) || 1
+                        btn.textContent = n === 1 ? "update available (1)" : `update available (${n})`
+                        btn.hidden = false
+                        if (!bound_click) {
+                            bound_click = true
+                            btn.addEventListener("click", async () => {
+                                btn.disabled = true
+                                btn.textContent = "updating..."
+                                const res = await window.pywebview.api.apply_update()
+                                if (!res || !res.ok) {
+                                    btn.disabled = false
+                                    btn.textContent = "update failed"
+                                }
+                            })
+                        }
+                        return
+                    }
+                    if ((!info || !info.checked) && tries < 15) {
+                        setTimeout(() => poll(tries + 1), 1000)
+                    }
+                } catch {}
+            }
+            poll()
         }
         if (window.pywebview && window.pywebview.api) {
             setup_update_nag()

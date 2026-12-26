@@ -816,7 +816,7 @@ class api:
         return True
 
     def check_for_update(self):
-        return _cached_update
+        return {**_cached_update, "checked": _update_checked}
 
     def apply_update(self):
         res = apply_update_any()
