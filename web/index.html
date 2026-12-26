@@ -45,8 +45,11 @@
             </div>
         </div>
         <span id="title-mods-count" class="title-mods-count muted"></span>
-        <span id="title-version" class="title-version muted" hidden></span>
-        <button id="title-update-btn" class="btn btn-primary title-update-btn" type="button" hidden>update available</button>
+        <div class="title-footer-right">
+            <button id="title-update-btn" class="btn btn-primary title-update-btn" type="button" hidden>update available</button>
+            <a id="title-author-link" class="title-author-link muted" href="https://github.com/fairesthe">created by fairesthe</a>
+            <span id="title-version" class="title-version muted" hidden></span>
+        </div>
     </section>
 
     <section id="mods-screen" class="mods-screen" hidden>
@@ -577,6 +580,15 @@
     <script>
         // check github remote and show the nag button if behind
         async function setup_update_nag() {
+            const author_link = document.getElementById("title-author-link")
+            if (author_link) {
+                author_link.addEventListener("click", (e) => {
+                    e.preventDefault()
+                    if (window.pywebview && window.pywebview.api && window.pywebview.api.open_url) {
+                        window.pywebview.api.open_url(author_link.href)
+                    }
+                })
+            }
             const btn = document.getElementById("title-update-btn")
             const ver_el = document.getElementById("title-version")
             if (!btn || !window.pywebview || !window.pywebview.api || !window.pywebview.api.check_for_update) return

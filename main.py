@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
+import webbrowser
 import zipfile
 import webview
 
@@ -797,6 +798,13 @@ class api:
             return {"ok": True, "data_url": f"data:image/png;base64,{out_b64}"}
         except Exception as err:
             return {"ok": False, "error": str(err)}
+
+    def open_url(self, url):
+        target = str(url or "").strip()
+        if not (target.startswith("https://") or target.startswith("http://")):
+            return False
+        webbrowser.open(target)
+        return True
 
     def open_mod_folder(self, folder):
         safe = os.path.basename(str(folder))
