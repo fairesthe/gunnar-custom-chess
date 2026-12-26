@@ -1314,6 +1314,7 @@ board_el.addEventListener("mousedown", (e) => {
     // right click starts highlight or arrow
     if (e.button === 2) {
         e.preventDefault()
+        clear_premove()
         right_drag = {
             from: sq,
             current: sq,
@@ -1330,6 +1331,17 @@ board_el.addEventListener("mousedown", (e) => {
     if (selected && !is_same_sq(selected, sq)) {
         const moved = move_piece(selected, sq, true)
         if (moved) return
+    }
+
+    // clicking the premove destination cancels it
+    if (pending_premove && is_same_sq(pending_premove.to, sq)) {
+        clear_premove()
+        select_square(null)
+        return
+    }
+
+    if (pending_premove && !can_pick_up(piece)) {
+        clear_premove()
     }
 
     if (can_pick_up(piece)) {
@@ -2018,22 +2030,9 @@ if (!restore_session()) {
     update_turn_ui()
 }
 
-window.addEventListener("pointerdown", (e) => {
+window.addEventListener("mousedown", (e) => {
     if (!pending_premove) return
-    if (e.button === 2) {
-        clear_premove()
-        return
-    }
-    const el = document.elementFromPoint(e.clientX, e.clientY)
-    const sq_el = el && el.closest ? el.closest(".square") : null
-    if (!sq_el) {
-        clear_premove()
-        return
-    }
-    const row = Number(sq_el.dataset.row)
-    const col = Number(sq_el.dataset.col)
-    // keep the premove only if starting a new drag from its origin square
-    if (pending_premove.from.row !== row || pending_premove.from.col !== col) {
+    if (!board_el.contains(e.target)) {
         clear_premove()
     }
-}, { capture: true })
+})

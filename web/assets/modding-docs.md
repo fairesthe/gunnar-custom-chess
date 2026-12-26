@@ -340,3 +340,12 @@ Keep move history (`|< < > >|` navigation and rewind) clean:
 - **Should be recorded as a move:** Anything that changes the board (`grid`) or ends/passes a turn (moves, captures, castling, en passant, promotions, or custom piece placements/removals/swaps that consume a turn).
 - **Should NOT be recorded as a move:** UI/cosmetic actions (hover highlights, animations, sounds, opening shops/modals, selecting a piece) or non-turn previews/checks.
 - **Custom state on rewind/navigation:** If your mod tracks extra gameplay state (coins, cooldowns, charges), derive it from history or reset/resync it cleanly when the board resets or rewinds so the HUD never desyncs from the board.
+
+## Avoiding Mod Conflicts
+
+Because multiple mods can be enabled together and synced across players, keep your mod self-contained and polite to other mods:
+
+- **Replacing starting pieces:** Do not unconditionally overwrite the entire starting `grid` in `game_start` — replace only the specific piece/square your mod owns (and check if another mod already placed a custom piece there first).
+- **Piece IDs & registries:** Use unique lowercase IDs for custom pieces (avoid overriding standard IDs like `p`, `r`, `n`, `b`, `q`, `k` unless the mod specifically intends to rework that base piece).
+- **`get_moves()` and check/checkmate:** The base game's `is_in_check()` uses every piece's `get_moves()` to compute attacked squares. If a custom piece has a charged/teleport/blast move that can jump anywhere on the board, **do not let that move target the enemy king (`target.type === "k"`)** — otherwise it will immediately trigger unblockable check or checkmate from anywhere on the board.
+- **Namespacing:** Prefix custom CSS classes, DOM IDs, and `register_net_event` / `send_net_event` names with your mod ID (e.g. `vegeta-bar`, `coin_buy`) so two mods never collide.
