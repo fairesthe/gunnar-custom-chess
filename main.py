@@ -799,6 +799,22 @@ class api:
         except Exception as err:
             return {"ok": False, "error": str(err)}
 
+    def keep_temp_mod(self, folder):
+        safe = os.path.basename(str(folder))
+        src = os.path.normpath(os.path.join(MODS_TEMP_DIR, safe))
+        dst = os.path.normpath(os.path.join(MODS_DIR, safe))
+        if not src.startswith(os.path.normpath(MODS_TEMP_DIR)) or not os.path.isdir(src):
+            return {"ok": False, "error": "temp mod not found"}
+        if not dst.startswith(os.path.normpath(MODS_DIR)):
+            return {"ok": False, "error": "invalid destination"}
+        try:
+            if os.path.isdir(dst):
+                shutil.rmtree(dst)
+            shutil.copytree(src, dst)
+            return {"ok": True, "folder": safe}
+        except Exception as err:
+            return {"ok": False, "error": str(err)}
+
     def open_url(self, url):
         target = str(url or "").strip()
         if not (target.startswith("https://") or target.startswith("http://")):

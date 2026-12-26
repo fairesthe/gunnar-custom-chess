@@ -2074,3 +2074,95 @@ submit_create_mod_btn.addEventListener("click", async () => {
     create_mod_result.hidden = false
     render_ide_buttons(res.folder)
 })
+
+// --------------------
+// active mods menu modal
+// --------------------
+
+const active_mods_btn = document.getElementById("active-mods-btn")
+const active_mods_btn_text = document.getElementById("active-mods-btn-text")
+const active_mods_modal = document.getElementById("active-mods-modal")
+const active_mods_list = document.getElementById("active-mods-list")
+const active_mods_close_btn = document.getElementById("active-mods-close-btn")
+
+function get_active_game_mods() {
+    const out = []
+    for (const m of installed_mods) {
+        if (m.has_code && enabled_mod_ids.includes(m.id)) {
+            out.push({ ...m, is_temp: false })
+        }
+    }
+    if (typeof loaded_temp_mods !== "undefined" && Array.isArray(loaded_temp_mods)) {
+        for (const tm of loaded_temp_mods) {
+            out.push({ ...tm, is_temp: true })
+        }
+    }
+    return out
+}
+
+function update_active_mods_btn() {
+    if (!active_mods_btn_text) return
+    const count = get_active_game_mods().length
+    active_mods_btn_text.textContent = `mods (${count})`
+}
+
+function open_active_mods_modal() {
+    if (!active_mods_modal || !active_mods_list) return
+    const list = get_active_game_mods()
+    update_active_mods_btn()
+    active_mods_list.innerHTML = ""
+    if (!list.length) {
+        const empty = document.createElement("div")
+        empty.className = "mod-sync-item muted"
+        empty.textContent = "no active mods"
+        active_mods_list.appendChild(empty)
+    } else {
+        for (const m of list) {
+            const row = document.createElement("div")
+            row.className = "mod-sync-item"
+            row.style.display = "flex"
+            row.style.alignItems = "center"
+            row.style.justifyContent = "space-between"
+            row.style.gap = "8px"
+
+            const label = document.createElement("span")
+            label.textContent = `${m.name || m.id} v${m.version || "1.0.0"}${m.is_temp ? " (temp)" : ""}`
+            row.appendChild(label)
+
+            if (m.is_temp && window.pywebview && window.pywebview.api && window.pywebview.api.keep_temp_mod) {
+                const dl_btn = document.createElement("button")
+                dl_btn.type = "button"
+                dl_btn.className = "btn mod-btn"
+                dl_btn.textContent = "download"
+                dl_btn.addEventListener("click", async () => {
+                    dl_btn.disabled = true
+                    dl_btn.textContent = "saving..."
+                    const res = await window.pywebview.api.keep_temp_mod(m.folder || m.id)
+                    if (res && res.ok) {
+                        dl_btn.textContent = "saved"
+                    } else {
+                        dl_btn.disabled = false
+                        dl_btn.textContent = "failed"
+                    }
+                })
+                row.appendChild(dl_btn)
+            }
+            active_mods_list.appendChild(row)
+        }
+    }
+    active_mods_modal.hidden = false
+}
+
+if (active_mods_btn) {
+    active_mods_btn.addEventListener("click", open_active_mods_modal)
+}
+if (active_mods_close_btn && active_mods_modal) {
+    active_mods_close_btn.addEventListener("click", () => {
+        active_mods_modal.hidden = true
+    })
+}
+update_active_mods_btn()
+
+if (typeof menu_btn !== "undefined" && menu_btn) {
+    menu_btn.addEventListener("click", update_active_mods_btn)
+}

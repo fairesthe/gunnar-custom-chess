@@ -182,19 +182,27 @@
                     </svg>
                     <span>close menu</span>
                 </button>
-                <button id="resign-btn" class="btn btn-icon-row full-w" type="button">
+                <div class="row-gap">
+                    <button id="resign-btn" class="btn btn-icon-row full-w" type="button">
+                        <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M5 3v18"/>
+                            <path d="M5 4h11l-2 4 2 4H5"/>
+                        </svg>
+                        <span>resign</span>
+                    </button>
+                    <button id="offer-draw-btn" class="btn btn-icon-row full-w" type="button">
+                        <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M5 9h14"/>
+                            <path d="M5 15h14"/>
+                        </svg>
+                        <span>draw</span>
+                    </button>
+                </div>
+                <button id="active-mods-btn" class="btn btn-icon-row full-w" type="button">
                     <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M5 3v18"/>
-                        <path d="M5 4h11l-2 4 2 4H5"/>
+                        <path d="M12 2 3 7v10l9 5 9-5V7z"/>
                     </svg>
-                    <span>resign</span>
-                </button>
-                <button id="offer-draw-btn" class="btn btn-icon-row full-w" type="button">
-                    <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M5 9h14"/>
-                        <path d="M5 15h14"/>
-                    </svg>
-                    <span>offer draw</span>
+                    <span id="active-mods-btn-text">mods (0)</span>
                 </button>
                 <button id="open-actions-btn" class="btn btn-icon-row full-w" type="button">
                     <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -286,6 +294,16 @@
             <div class="row-gap">
                 <button id="json-close-btn" class="btn full-w" type="button">close</button>
                 <button id="json-action-btn" class="btn btn-primary full-w" type="button">copy</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="active-mods-modal" class="modal-backdrop" hidden>
+        <div class="modal-card">
+            <h2 class="modal-title">active mods</h2>
+            <div id="active-mods-list" class="mod-sync-list"></div>
+            <div class="row-gap">
+                <button id="active-mods-close-btn" class="btn full-w" type="button">close</button>
             </div>
         </div>
     </div>
