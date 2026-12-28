@@ -255,6 +255,78 @@ function show_floating_text(row, col, text, options = {}, is_remote = false) {
     }
 }
 
+function spawn_particles(row, col, options = {}, is_remote = false) {
+    if (!board_el) return null
+    const size = typeof get_board_size === "function" ? get_board_size() : { rows: 8, cols: 8 }
+    const { vr, vc } = get_visual_coords(row, col)
+    const count = Math.max(1, Math.min(40, Math.round(Number(options.count) || 10)))
+    const duration = Math.max(200, Math.min(2400, Number(options.duration) || 550))
+    const speed = Math.max(10, Math.min(180, Number(options.speed) || 48))
+    const p_size = Math.max(2, Math.min(20, Number(options.size) || 6))
+    const spread = Math.max(0.1, Math.min(Math.PI * 2, Number(options.spread) || Math.PI * 2))
+    const gravity = Number.isFinite(options.gravity) ? options.gravity : 26
+    const color = options.color ? String(options.color) : "#ffffff"
+    const emoji = options.emoji ? String(options.emoji) : ""
+    const seed = Number.isFinite(options.seed) ? options.seed : Math.floor(Math.random() * 1e9)
+
+    // deterministic prng so both players see the exact same burst
+    let s = seed >>> 0
+    const rand = () => {
+        s = (s * 1664525 + 1013904223) >>> 0
+        return s / 4294967296
+    }
+
+    const layer = document.createElement("div")
+    layer.className = "mod-particle-layer"
+    layer.style.left = `${(vc + 0.5) * (100 / size.cols)}%`
+    layer.style.top = `${(vr + 0.5) * (100 / size.rows)}%`
+
+    for (let i = 0; i < count; i++) {
+        const el = document.createElement("span")
+        el.className = "mod-particle"
+        const angle = -Math.PI / 2 + (rand() - 0.5) * spread
+        const dist = speed * (0.45 + rand() * 0.75)
+        const dx = Math.cos(angle) * dist
+        const dy = Math.sin(angle) * dist + gravity
+        el.style.setProperty("--dx", `${dx.toFixed(1)}px`)
+        el.style.setProperty("--dy", `${dy.toFixed(1)}px`)
+        el.style.animationDuration = `${duration}ms`
+        if (emoji) {
+            el.textContent = emoji
+            el.style.fontSize = `${Math.max(10, p_size * 2)}px`
+            el.style.background = "none"
+        } else {
+            el.style.width = `${p_size}px`
+            el.style.height = `${p_size}px`
+            el.style.background = color
+        }
+        layer.appendChild(el)
+    }
+
+    board_el.appendChild(layer)
+    const timer = setTimeout(() => layer.remove(), duration + 40)
+
+    if (!is_remote && options.sync !== false && typeof send_net_event === "function" && typeof net_state !== "undefined" && net_state.status === "connected") {
+        send_net_event("mod_fx_particles", {
+            row,
+            col,
+            count,
+            duration,
+            speed,
+            size: p_size,
+            spread,
+            gravity,
+            color,
+            emoji,
+            seed,
+        })
+    }
+    return () => {
+        clearTimeout(timer)
+        layer.remove()
+    }
+}
+
 if (typeof register_net_event === "function") {
     register_net_event("mod_fx_bubble", (p) => {
         if (!p) return
@@ -263,6 +335,10 @@ if (typeof register_net_event === "function") {
     register_net_event("mod_fx_float", (p) => {
         if (!p) return
         show_floating_text(p.row, p.col, p.text, { color: p.color, duration: p.duration, sync: false }, true)
+    })
+    register_net_event("mod_fx_particles", (p) => {
+        if (!p) return
+        spawn_particles(p.row, p.col, { ...p, sync: false }, true)
     })
 }
 
@@ -998,6 +1074,7 @@ async function fetch_and_load_mods() {
                 clear_ui: () => clear_mod_ui(mod.id),
                 show_speech_bubble: (row, col, text, options = {}) => show_speech_bubble(row, col, text, options, false),
                 show_floating_text: (row, col, text, options = {}) => show_floating_text(row, col, text, options, false),
+                spawn_particles: (row, col, options = {}) => spawn_particles(row, col, options, false),
 
                 // dom handles
                 board_el,
