@@ -105,7 +105,9 @@ function save_enabled_mods() {
 
 function get_enabled_mod_sigs() {
     if (using_temp_mods) {
-        return temp_mods_loaded.map((m) => `${m.id}@${m.version}`).sort()
+        return get_effective_mods()
+            .map((m) => `${m.id}@${m.version}`)
+            .sort()
     }
     return installed_mods
         .filter((m) => m.has_code && enabled_mod_ids.includes(m.id))
@@ -125,8 +127,601 @@ function mods_match(remote_sigs) {
 // --------------------
 
 const mod_hooks = {}
+const mod_turn_hooks = []
+const mod_can_pick_up_hooks = []
+const mod_can_move_hooks = []
+const mod_before_move_hooks = []
+const mod_promotion_hooks = []
+const mod_render_square_hooks = []
 const mod_test_setups = {}
+const mod_host_options = []
+let host_option_values = load_host_option_values()
+let active_host_option_values = { ...host_option_values }
+let mod_targeting_mode = null
 let mod_watch_timer = null
+
+const mod_api_version = 2
+const mod_max_errors = 3
+const mod_error_counts = new Map()
+const mod_disabled_runtime = new Set()
+let mods_safe_mode = false
+
+try {
+    const params = new URLSearchParams(window.location.search)
+    if (params.get("safe") === "1" || sessionStorage.getItem("cc_safe_mode") === "1") {
+        mods_safe_mode = true
+        sessionStorage.removeItem("cc_safe_mode")
+    }
+} catch {}
+
+// --------------------
+// mod ui slots
+// --------------------
+
+const mod_slot_ids = {
+    left: "mod-slot-left",
+    right: "mod-slot-right",
+    top: "mod-slot-top",
+    bottom: "mod-slot-bottom",
+    side: "mod-slot-side",
+}
+
+function get_mod_slot_el(slot) {
+    const id = mod_slot_ids[slot]
+    return id ? document.getElementById(id) : null
+}
+
+function refresh_mod_slot_visibility(slot_el) {
+    if (!slot_el) return
+    slot_el.hidden = slot_el.children.length === 0
+}
+
+function mount_mod_ui(mod_id, slot, el, options = {}) {
+    const slot_el = get_mod_slot_el(slot)
+    if (!slot_el || !el) return null
+    const wrapper = document.createElement("div")
+    wrapper.className = "mod-slot-item"
+    wrapper.dataset.modId = mod_id
+    wrapper.dataset.slotOrder = String(Number.isFinite(options.order) ? options.order : 0)
+    if (options.title) {
+        const title = document.createElement("span")
+        title.className = "mod-slot-item-title"
+        title.textContent = String(options.title)
+        wrapper.appendChild(title)
+    }
+    wrapper.appendChild(el)
+
+    // insert sorted by order so multiple mods stack deterministically
+    const order = Number(wrapper.dataset.slotOrder)
+    const before = Array.from(slot_el.children).find((c) => Number(c.dataset.slotOrder || 0) > order)
+    if (before) {
+        slot_el.insertBefore(wrapper, before)
+    } else {
+        slot_el.appendChild(wrapper)
+    }
+    refresh_mod_slot_visibility(slot_el)
+
+    return () => {
+        wrapper.remove()
+        refresh_mod_slot_visibility(slot_el)
+    }
+}
+
+function show_speech_bubble(row, col, text, options = {}, is_remote = false) {
+    if (!board_el || text === undefined || text === null) return null
+    const size = typeof get_board_size === "function" ? get_board_size() : { rows: 8, cols: 8 }
+    const { vr, vc } = get_visual_coords(row, col)
+    const duration = Math.max(400, Number(options.duration) || 3200)
+
+    const el = document.createElement("div")
+    el.className = "mod-speech-bubble"
+    el.textContent = String(text)
+    el.style.left = `${(vc + 0.5) * (100 / size.cols)}%`
+    el.style.top = `${vr * (100 / size.rows)}%`
+    board_el.appendChild(el)
+
+    const timer = setTimeout(() => el.remove(), duration)
+    if (!is_remote && options.sync !== false && typeof send_net_event === "function" && typeof net_state !== "undefined" && net_state.status === "connected") {
+        send_net_event("mod_fx_bubble", { row, col, text: String(text), duration })
+    }
+    return () => {
+        clearTimeout(timer)
+        el.remove()
+    }
+}
+
+function show_floating_text(row, col, text, options = {}, is_remote = false) {
+    if (!board_el || text === undefined || text === null) return null
+    const size = typeof get_board_size === "function" ? get_board_size() : { rows: 8, cols: 8 }
+    const { vr, vc } = get_visual_coords(row, col)
+    const duration = Math.max(300, Number(options.duration) || 950)
+
+    const el = document.createElement("div")
+    el.className = "mod-floating-text"
+    el.textContent = String(text)
+    if (options.color) el.style.color = String(options.color)
+    el.style.left = `${(vc + 0.5) * (100 / size.cols)}%`
+    el.style.top = `${(vr + 0.35) * (100 / size.rows)}%`
+    el.style.animationDuration = `${duration}ms`
+    board_el.appendChild(el)
+
+    const timer = setTimeout(() => el.remove(), duration + 40)
+    if (!is_remote && options.sync !== false && typeof send_net_event === "function" && typeof net_state !== "undefined" && net_state.status === "connected") {
+        send_net_event("mod_fx_float", { row, col, text: String(text), color: options.color || "", duration })
+    }
+    return () => {
+        clearTimeout(timer)
+        el.remove()
+    }
+}
+
+if (typeof register_net_event === "function") {
+    register_net_event("mod_fx_bubble", (p) => {
+        if (!p) return
+        show_speech_bubble(p.row, p.col, p.text, { duration: p.duration, sync: false }, true)
+    })
+    register_net_event("mod_fx_float", (p) => {
+        if (!p) return
+        show_floating_text(p.row, p.col, p.text, { color: p.color, duration: p.duration, sync: false }, true)
+    })
+}
+
+function clear_mod_ui(mod_id) {
+    for (const id of Object.values(mod_slot_ids)) {
+        const slot_el = document.getElementById(id)
+        if (!slot_el) continue
+        for (const child of Array.from(slot_el.querySelectorAll(`[data-mod-id="${mod_id}"]`))) {
+            child.remove()
+        }
+        refresh_mod_slot_visibility(slot_el)
+    }
+}
+
+function show_mod_crash_toast(label, reason) {
+    let toast = document.getElementById("mod-crash-toast")
+    if (!toast) {
+        toast = document.createElement("div")
+        toast.id = "mod-crash-toast"
+        toast.className = "mod-toast mod-toast-error"
+        document.body.appendChild(toast)
+    }
+    toast.innerHTML = ""
+    const text = document.createElement("span")
+    text.className = "mod-toast-text"
+    text.textContent = `${label} was auto-disabled (${reason})`
+    toast.appendChild(text)
+    const btn = document.createElement("button")
+    btn.type = "button"
+    btn.className = "btn"
+    btn.style.padding = "4px 10px"
+    btn.style.fontSize = "12px"
+    btn.textContent = "reload"
+    btn.addEventListener("click", () => window.location.reload())
+    toast.appendChild(btn)
+    toast.hidden = false
+}
+
+function auto_disable_mod(mod_id, reason = "error", is_temp = false) {
+    if (!mod_id || mod_disabled_runtime.has(mod_id)) return
+    mod_disabled_runtime.add(mod_id)
+    clear_mod_ui(mod_id)
+    // clean up stylesheet, targeting mode, and host options owned by this mod
+    for (const link of Array.from(document.head.querySelectorAll(`link[data-mod-id="${mod_id}"]`))) {
+        link.remove()
+    }
+    if (mod_targeting_mode && mod_targeting_mode.id === mod_id) {
+        clear_targeting_mode(false)
+    }
+    let removed_opt = false
+    for (let i = mod_host_options.length - 1; i >= 0; i--) {
+        if (mod_host_options[i].mod_id === mod_id) {
+            mod_host_options.splice(i, 1)
+            removed_opt = true
+        }
+    }
+    if (removed_opt && typeof render_host_mod_options === "function") {
+        render_host_mod_options()
+    }
+    if (!is_temp && enabled_mod_ids.includes(mod_id)) {
+        enabled_mod_ids = enabled_mod_ids.filter((id) => id !== mod_id)
+        save_enabled_mods()
+    }
+    const found = installed_mods.find((m) => m.id === mod_id)
+    const label = found ? (found.name || mod_id) : mod_id
+    show_mod_crash_toast(label, reason)
+    if (typeof net_state !== "undefined" && net_state.status === "connected" && typeof send_net_event === "function") {
+        send_net_event("mod_auto_disabled", { mod_id, label, reason })
+    }
+    if (typeof render_mods_list === "function") {
+        try { render_mods_list() } catch {}
+    }
+}
+
+if (typeof register_net_event === "function") {
+    register_net_event("mod_auto_disabled", (payload) => {
+        if (!payload || !payload.mod_id) return
+        const label = payload.label || payload.mod_id
+        show_mod_crash_toast(`opponent disabled ${label}`, payload.reason || "error")
+    })
+}
+
+function record_mod_error(mod_id, err, context = "hook") {
+    console.error(`mod ${context} error (${mod_id})`, err)
+    if (!mod_id || mod_id === "mod") return
+    const next = (mod_error_counts.get(mod_id) || 0) + 1
+    mod_error_counts.set(mod_id, next)
+    if (next >= mod_max_errors) {
+        const active = get_active_mod_list().find((m) => m.id === mod_id)
+        const is_temp = Boolean(active && active._from_temp)
+        auto_disable_mod(mod_id, `repeated ${context} errors`, is_temp)
+    }
+}
+
+function register_priority_hook(list, handler, options = {}) {
+    if (typeof handler !== "function") return
+    const priority = Number.isFinite(options.priority) ? options.priority : 0
+    const id = String(options.id || "mod")
+    list.push({ handler, priority, id })
+    // break priority ties by id so hook order matches across host and guest
+    list.sort((a, b) => (b.priority - a.priority) || a.id.localeCompare(b.id))
+}
+
+function run_can_pick_up_hooks(ctx) {
+    for (const entry of mod_can_pick_up_hooks) {
+        if (mod_disabled_runtime.has(entry.id)) continue
+        try {
+            const res = entry.handler(ctx)
+            if (typeof res === "boolean") return res
+        } catch (err) {
+            record_mod_error(entry.id, err, "can_pick_up")
+        }
+    }
+    return null
+}
+
+function run_can_move_hooks(ctx) {
+    for (const entry of mod_can_move_hooks) {
+        if (mod_disabled_runtime.has(entry.id)) continue
+        try {
+            const res = entry.handler(ctx)
+            if (typeof res === "boolean") return res
+        } catch (err) {
+            record_mod_error(entry.id, err, "can_move")
+        }
+    }
+    return null
+}
+
+function run_before_move_hooks(ctx) {
+    ctx.cancelled = false
+    ctx.cancel = (reason = "") => {
+        ctx.cancelled = true
+        ctx.cancel_reason = reason
+    }
+    for (const entry of mod_before_move_hooks) {
+        if (mod_disabled_runtime.has(entry.id)) continue
+        try {
+            const res = entry.handler(ctx)
+            if (res === false || ctx.cancelled) {
+                ctx.cancelled = true
+                return ctx
+            }
+        } catch (err) {
+            record_mod_error(entry.id, err, "before_move")
+        }
+    }
+    return ctx
+}
+
+function run_promotion_hooks(ctx) {
+    for (const entry of mod_promotion_hooks) {
+        if (mod_disabled_runtime.has(entry.id)) continue
+        try {
+            const res = entry.handler(ctx)
+            if (res && typeof res === "object") {
+                if (typeof res.is_promo === "boolean") ctx.is_promo = res.is_promo
+                if (Array.isArray(res.choices)) ctx.choices = res.choices
+            }
+        } catch (err) {
+            record_mod_error(entry.id, err, "promotion")
+        }
+    }
+    return ctx
+}
+
+function run_render_square_hooks(ctx) {
+    for (const entry of mod_render_square_hooks) {
+        if (mod_disabled_runtime.has(entry.id)) continue
+        try {
+            entry.handler(ctx)
+        } catch (err) {
+            record_mod_error(entry.id, err, "render_square")
+        }
+    }
+}
+
+function set_targeting_mode(config) {
+    if (!config || typeof config.on_select !== "function") {
+        mod_targeting_mode = null
+        return false
+    }
+    mod_targeting_mode = {
+        id: config.id || "mod",
+        on_select: config.on_select,
+        on_cancel: typeof config.on_cancel === "function" ? config.on_cancel : null,
+        filter: typeof config.filter === "function" ? config.filter : null,
+        once: config.once !== false,
+    }
+    if (typeof render_board === "function") render_board()
+    return true
+}
+
+function clear_targeting_mode(notify = false) {
+    if (!mod_targeting_mode) return
+    const prev = mod_targeting_mode
+    mod_targeting_mode = null
+    if (notify && prev.on_cancel) {
+        try { prev.on_cancel() } catch {}
+    }
+    if (typeof render_board === "function") render_board()
+}
+
+function handle_targeting_click(sq, event) {
+    if (!mod_targeting_mode) return false
+    const tm = mod_targeting_mode
+    const piece = grid[sq.row][sq.col]
+    if (tm.filter && !tm.filter({ row: sq.row, col: sq.col, piece, grid })) {
+        return true
+    }
+    if (tm.once) {
+        mod_targeting_mode = null
+    }
+    try {
+        tm.on_select({ row: sq.row, col: sq.col, piece, grid, event })
+    } catch (err) {
+        console.error(`mod targeting error (${tm.id})`, err)
+    }
+    if (typeof render_board === "function") render_board()
+    return true
+}
+
+// --------------------
+// host screen mod options
+// --------------------
+
+function load_host_option_values() {
+    try {
+        const raw = localStorage.getItem("cc_host_options")
+        const parsed = raw ? JSON.parse(raw) : {}
+        return parsed && typeof parsed === "object" ? parsed : {}
+    } catch {
+        return {}
+    }
+}
+
+function save_host_option_values() {
+    try {
+        localStorage.setItem("cc_host_options", JSON.stringify(host_option_values))
+    } catch {}
+}
+
+function make_host_option_key(mod_id, opt_id) {
+    return `${mod_id}:${String(opt_id || "").trim()}`
+}
+
+function register_host_option(mod, def = {}) {
+    const raw_id = String(def.id || "").trim()
+    if (!raw_id) return
+    const key = make_host_option_key(mod.id, raw_id)
+    const type = def.type === "select" ? "select" : "toggle"
+    const default_val = def.default !== undefined ? def.default : (type === "toggle" ? false : "")
+    const existing_idx = mod_host_options.findIndex((o) => o.key === key)
+    const entry = {
+        key,
+        id: raw_id,
+        mod_id: mod.id,
+        mod_name: mod.name || mod.id,
+        label: String(def.label || raw_id),
+        description: String(def.description || ""),
+        type,
+        default: default_val,
+        options: Array.isArray(def.options) ? def.options : [],
+        on_change: typeof def.on_change === "function" ? def.on_change : null,
+    }
+    if (existing_idx >= 0) {
+        mod_host_options[existing_idx] = entry
+    } else {
+        mod_host_options.push(entry)
+    }
+    if (!Object.prototype.hasOwnProperty.call(host_option_values, key)) {
+        host_option_values[key] = default_val
+    }
+    if (!Object.prototype.hasOwnProperty.call(active_host_option_values, key)) {
+        active_host_option_values[key] = host_option_values[key]
+    }
+    render_host_mod_options()
+}
+
+function get_host_option_value(mod_id, opt_id, fallback = null) {
+    const key = make_host_option_key(mod_id, opt_id)
+    if (Object.prototype.hasOwnProperty.call(active_host_option_values, key)) {
+        return active_host_option_values[key]
+    }
+    const found = mod_host_options.find((o) => o.key === key)
+    if (found) return found.default
+    return fallback
+}
+
+function get_mod_host_options(mod_id) {
+    const prefix = `${mod_id}:`
+    const out = {}
+    for (const opt of mod_host_options) {
+        if (opt.key.startsWith(prefix)) {
+            out[opt.id] = get_host_option_value(mod_id, opt.id, opt.default)
+        }
+    }
+    return out
+}
+
+function get_all_host_option_values() {
+    const out = {}
+    for (const opt of mod_host_options) {
+        out[opt.key] = Object.prototype.hasOwnProperty.call(host_option_values, opt.key)
+            ? host_option_values[opt.key]
+            : opt.default
+    }
+    return out
+}
+
+function apply_synced_host_options(remote_values) {
+    if (!remote_values || typeof remote_values !== "object") return
+    active_host_option_values = { ...active_host_option_values, ...remote_values }
+    for (const opt of mod_host_options) {
+        if (Object.prototype.hasOwnProperty.call(remote_values, opt.key) && opt.on_change) {
+            try { opt.on_change(remote_values[opt.key], get_mod_host_options(opt.mod_id)) } catch {}
+        }
+    }
+    emit_mod_event("host_options_change", { values: { ...active_host_option_values } })
+}
+
+function reset_active_host_options_to_local() {
+    active_host_option_values = get_all_host_option_values()
+}
+
+function render_host_mod_options() {
+    const wrap = document.getElementById("host-mod-options")
+    const list = document.getElementById("host-mod-options-list")
+    if (!wrap || !list) return
+    if (!mod_host_options.length) {
+        wrap.hidden = true
+        list.innerHTML = ""
+        return
+    }
+    wrap.hidden = false
+    list.innerHTML = ""
+    for (const opt of mod_host_options) {
+        const row = document.createElement("label")
+        row.className = "host-mod-option-row"
+
+        const info = document.createElement("div")
+        info.className = "host-mod-option-info"
+
+        const lbl = document.createElement("span")
+        lbl.className = "host-mod-option-label"
+        lbl.textContent = opt.label
+        info.appendChild(lbl)
+
+        if (opt.description) {
+            const desc = document.createElement("span")
+            desc.className = "host-mod-option-desc"
+            desc.textContent = opt.description
+            info.appendChild(desc)
+        }
+
+        const meta = document.createElement("span")
+        meta.className = "host-mod-option-meta"
+        meta.textContent = opt.mod_name
+        info.appendChild(meta)
+
+        row.appendChild(info)
+
+        const cur_val = Object.prototype.hasOwnProperty.call(host_option_values, opt.key)
+            ? host_option_values[opt.key]
+            : opt.default
+
+        if (opt.type === "select") {
+            const sel = document.createElement("select")
+            sel.className = "host-mod-select"
+            for (const choice of opt.options) {
+                const c_val = typeof choice === "object" ? choice.value : choice
+                const c_lbl = typeof choice === "object" ? (choice.label || String(choice.value)) : String(choice)
+                const o = document.createElement("option")
+                o.value = String(c_val)
+                o.textContent = c_lbl
+                if (String(cur_val) === String(c_val)) o.selected = true
+                sel.appendChild(o)
+            }
+            sel.addEventListener("change", () => {
+                host_option_values[opt.key] = sel.value
+                active_host_option_values[opt.key] = sel.value
+                save_host_option_values()
+                if (opt.on_change) {
+                    try { opt.on_change(sel.value, get_mod_host_options(opt.mod_id)) } catch {}
+                }
+                emit_mod_event("host_options_change", { values: { ...active_host_option_values } })
+            })
+            row.appendChild(sel)
+        } else {
+            const cb = document.createElement("input")
+            cb.type = "checkbox"
+            cb.className = "host-mod-toggle"
+            cb.checked = Boolean(cur_val)
+            cb.addEventListener("change", () => {
+                host_option_values[opt.key] = cb.checked
+                active_host_option_values[opt.key] = cb.checked
+                save_host_option_values()
+                if (opt.on_change) {
+                    try { opt.on_change(cb.checked, get_mod_host_options(opt.mod_id)) } catch {}
+                }
+                emit_mod_event("host_options_change", { values: { ...active_host_option_values } })
+            })
+            row.appendChild(cb)
+        }
+
+        list.appendChild(row)
+    }
+}
+
+function register_turn_switch_hook(handler, options = {}) {
+    if (typeof handler !== "function") return
+    const priority = Number.isFinite(options.priority) ? options.priority : 0
+    const id = String(options.id || "mod")
+    mod_turn_hooks.push({ handler, priority, id })
+    // higher priority runs first and ties break by id for deterministic sync
+    mod_turn_hooks.sort((a, b) => (b.priority - a.priority) || a.id.localeCompare(b.id))
+}
+
+function run_turn_switch_hooks(ctx) {
+    ctx.locked = false
+    ctx.locked_by = null
+    ctx.lock_turn = (color, lock_reason = "") => {
+        if (typeof color !== "string" || !color) return false
+        ctx.next_turn = color
+        ctx.locked = true
+        ctx.locked_by = lock_reason || "mod"
+        return true
+    }
+
+    for (const entry of mod_turn_hooks) {
+        if (ctx.locked) break
+        if (mod_disabled_runtime.has(entry.id)) continue
+        try {
+            const prev_next = ctx.next_turn
+            const res = entry.handler(ctx)
+            if (ctx.locked) break
+            if (res && typeof res === "object" && typeof res.next_turn === "string" && res.next_turn) {
+                ctx.next_turn = res.next_turn
+                if (res.lock) {
+                    ctx.locked = true
+                    ctx.locked_by = res.reason || entry.id
+                }
+            } else if (typeof res === "string" && res) {
+                ctx.next_turn = res
+            } else if (!ctx.next_turn) {
+                ctx.next_turn = prev_next
+            }
+        } catch (err) {
+            record_mod_error(entry.id, err, "turn_switch")
+        }
+    }
+
+    if (typeof normalize_turn === "function") {
+        ctx.next_turn = normalize_turn(ctx.next_turn, next_default_turn(ctx.prev_turn))
+    } else if (ctx.next_turn !== "w" && ctx.next_turn !== "b") {
+        ctx.next_turn = ctx.prev_turn === "w" ? "b" : "w"
+    }
+    return ctx
+}
 
 function stop_mod_watcher() {
     if (mod_watch_timer) {
@@ -177,13 +772,16 @@ function run_mod_test(mod_id) {
     if (typeof fn === "function") {
         try {
             fn()
-            // snapshot the mod's test position as history[0] so stepping back stays on it
-            history = [{ grid: clone_grid(grid), last_move: null, move: null }]
+            // snapshot the mod's test position as history[0] while keeping any mod_state and shape it set
+            const saved_mod_state = history[history_index] && history[history_index].mod_state ? clone_mod_state(history[history_index].mod_state) : {}
+            const saved_shape = typeof get_board_shape_snapshot === "function" ? get_board_shape_snapshot() : { rows: 8, cols: 8, disabled: [] }
+            history = [{ grid: clone_grid(grid), last_move: null, move: null, turn: "w", mod_state: saved_mod_state, shape: saved_shape, turn_id: "0-init" }]
             history_index = 0
             last_move = null
             render_board()
             render_history()
             render_captured()
+            update_turn_ui()
         } catch (err) {
             console.error(`mod test ${mod_id} failed`, err)
         }
@@ -205,21 +803,25 @@ if (back_to_mod_btn) {
     })
 }
 
-function on_mod_event(event_name, handler) {
+function on_mod_event(event_name, handler, mod_id = "mod") {
+    if (typeof handler !== "function") return
     if (!mod_hooks[event_name]) {
         mod_hooks[event_name] = []
     }
-    mod_hooks[event_name].push(handler)
+    mod_hooks[event_name].push({ handler, id: String(mod_id || "mod") })
 }
 
 function emit_mod_event(event_name, payload = {}) {
     const list = mod_hooks[event_name]
     if (!list) return
-    for (const fn of list) {
+    for (const entry of list) {
+        const fn = typeof entry === "function" ? entry : entry.handler
+        const id = typeof entry === "function" ? "mod" : entry.id
+        if (id !== "mod" && mod_disabled_runtime.has(id)) continue
         try {
             fn(payload)
         } catch (err) {
-            console.error(`mod hook ${event_name} error`, err)
+            record_mod_error(id, err, event_name)
         }
     }
 }
@@ -260,8 +862,11 @@ async function fetch_and_load_mods() {
         temp_mods_loaded = await window.pywebview.api.list_temp_mods()
     }
 
-    const mods_to_load = get_effective_mods()
+    const mods_to_load = mods_safe_mode ? [] : get_effective_mods()
     active_merged_mods = mods_to_load
+    if (mods_safe_mode) {
+        show_mod_crash_toast("safe mode active - mods", "skipped for this launch")
+    }
 
     for (const mod of mods_to_load) {
         if (mod.css_url) {
@@ -280,12 +885,33 @@ async function fetch_and_load_mods() {
                 id: mod.id,
                 name: mod.name,
                 version: mod.version,
+                api_version: mod_api_version,
                 base_url: mod.base_url,
                 asset: (rel) => mod.base_url + String(rel).replace(/^\/+/, ""),
 
                 // lifecycle hooks
-                on: on_mod_event,
+                on: (event_name, handler) => on_mod_event(event_name, handler, mod.id),
                 emit: emit_mod_event,
+                on_turn_switch: (handler, options = {}) => {
+                    register_turn_switch_hook(handler, { ...options, id: options.id || mod.id })
+                },
+                on_can_pick_up: (handler, options = {}) => {
+                    register_priority_hook(mod_can_pick_up_hooks, handler, { ...options, id: options.id || mod.id })
+                },
+                on_can_move: (handler, options = {}) => {
+                    register_priority_hook(mod_can_move_hooks, handler, { ...options, id: options.id || mod.id })
+                },
+                on_before_move: (handler, options = {}) => {
+                    register_priority_hook(mod_before_move_hooks, handler, { ...options, id: options.id || mod.id })
+                },
+                on_promotion: (handler, options = {}) => {
+                    register_priority_hook(mod_promotion_hooks, handler, { ...options, id: options.id || mod.id })
+                },
+                on_render_square: (handler, options = {}) => {
+                    register_priority_hook(mod_render_square_hooks, handler, { ...options, id: options.id || mod.id })
+                },
+                set_targeting_mode: (config) => set_targeting_mode({ ...config, id: mod.id }),
+                clear_targeting_mode,
                 set_test_setup: (fn) => {
                     if (typeof fn === "function") {
                         mod_test_setups[mod.id] = fn
@@ -298,6 +924,12 @@ async function fetch_and_load_mods() {
                 get_piece_sprite,
                 piece_registry,
                 create_piece,
+                get_board_size,
+                set_board_size,
+                set_tile_enabled,
+                is_tile_enabled,
+                set_board_shape,
+                reset_board_shape,
                 in_bounds,
                 slide_moves,
                 step_moves,
@@ -307,10 +939,16 @@ async function fetch_and_load_mods() {
                 knight_offsets,
                 king_offsets,
                 find_king,
+                find_kings,
                 is_square_attacked,
                 is_in_check,
                 get_legal_moves,
                 has_any_legal_move,
+
+                // host screen options
+                register_host_option: (def) => register_host_option(mod, def),
+                get_host_option: (id, fallback = null) => get_host_option_value(mod.id, id, fallback),
+                get_host_options: () => get_mod_host_options(mod.id),
 
                 // networking
                 register_net_event,
@@ -322,8 +960,16 @@ async function fetch_and_load_mods() {
                 set_grid: (next) => { grid = next },
                 get_history: () => history,
                 get_history_index: () => history_index,
+                get_snapshot: get_history_snapshot,
                 get_last_move: () => last_move,
+                get_premove: () => (pending_premove ? { from: { ...pending_premove.from }, to: { ...pending_premove.to } } : null),
+                clear_premove: (reason = "mod") => clear_premove(reason),
                 get_turn,
+                get_turn_number,
+                end_turn: commit_turn,
+                pass_turn,
+                get_state: (fallback = null) => get_mod_state_for(mod.id, fallback),
+                set_state: (value) => set_mod_state_for(mod.id, value),
                 is_online: () => net_state.status === "connected" || in_online_game,
                 is_flipped: () => flipped,
                 get_my_color: () => (net_state.status === "connected" ? net_state.color : "w"),
@@ -347,6 +993,12 @@ async function fetch_and_load_mods() {
                 get_display_coords,
                 to_algebraic,
 
+                // ui slots and in-world fx
+                mount_ui: (slot, el, options = {}) => mount_mod_ui(mod.id, slot, el, options),
+                clear_ui: () => clear_mod_ui(mod.id),
+                show_speech_bubble: (row, col, text, options = {}) => show_speech_bubble(row, col, text, options, false),
+                show_floating_text: (row, col, text, options = {}) => show_floating_text(row, col, text, options, false),
+
                 // dom handles
                 board_el,
                 board_wrap: document.querySelector(".board-wrap"),
@@ -361,6 +1013,7 @@ async function fetch_and_load_mods() {
             fn(mod_api)
         } catch (err) {
             console.error(`mod ${mod.id} error`, err)
+            auto_disable_mod(mod.id, "load error", Boolean(mod._from_temp))
         }
     }
 
@@ -525,6 +1178,7 @@ function show_sync_prompt(need_mods) {
     mod_sync_desc.textContent = "download missing or newer mods temporarily for this game?"
     mod_sync_progress_wrap.hidden = true
     mod_sync_buttons.hidden = false
+    mod_sync_accept_btn.hidden = false
     mod_sync_accept_btn.disabled = false
     mod_sync_modal.hidden = false
     if (typeof game_screen !== "undefined" && game_screen) game_screen.hidden = true
@@ -749,8 +1403,28 @@ register_net_event("mod_sync_done", async () => {
     if (entries.length && window.pywebview && window.pywebview.api && window.pywebview.api.install_temp_mod) {
         mod_sync_desc.textContent = "installing temporarily..."
         for (const [mod_id, parts] of entries) {
+            if (parts.some((p) => typeof p !== "string")) {
+                show_sync_waiting("sync failed", `missing chunk for ${mod_id} - click cancel and retry`)
+                mod_sync_buttons.hidden = false
+                mod_sync_accept_btn.hidden = true
+                return
+            }
             const b64 = parts.join("")
-            await window.pywebview.api.install_temp_mod(b64, mod_id)
+            try {
+                const res = await window.pywebview.api.install_temp_mod(b64, mod_id)
+                if (!res || !res.ok) {
+                    const err = (res && res.error) || "install failed"
+                    show_sync_waiting("sync failed", `${mod_id}: ${err}`)
+                    mod_sync_buttons.hidden = false
+                    mod_sync_accept_btn.hidden = true
+                    return
+                }
+            } catch (err) {
+                show_sync_waiting("sync failed", `${mod_id}: ${err && err.message ? err.message : "install failed"}`)
+                mod_sync_buttons.hidden = false
+                mod_sync_accept_btn.hidden = true
+                return
+            }
         }
         sync_state.downloaded_any = true
     }
@@ -846,6 +1520,16 @@ function render_mods_list() {
         name.className = "mod-name"
         name.textContent = mod.name
         meta.appendChild(name)
+        if (mod.has_code && !mod.is_empty) {
+            const mod_api_ver = Number(mod.api_version) || 1
+            if (mod_api_ver !== mod_api_version) {
+                const badge = document.createElement("span")
+                badge.className = "mod-api-warn"
+                badge.textContent = mod_api_ver < mod_api_version ? "older api" : "newer api"
+                badge.title = `made for mod api v${mod_api_ver} (current v${mod_api_version})`
+                name.appendChild(badge)
+            }
+        }
         if (mod.is_empty) {
             const sub = document.createElement("span")
             sub.className = "mod-author"
@@ -989,6 +1673,7 @@ const open_ide_row = document.getElementById("open-ide-row")
 const test_created_mod_btn = document.getElementById("test-created-mod-btn")
 
 let pending_icon_path = ""
+let pending_icon_data_url = ""
 let pending_assets = []
 let saved_prompt_text = ""
 let asset_queue = []
@@ -1351,6 +2036,7 @@ function set_mod_state_badge(has_code, visible = true) {
 function reset_create_form() {
     stop_mod_watcher()
     pending_icon_path = ""
+    pending_icon_data_url = ""
     pending_assets = []
     last_created_folder = ""
     editing_mod_mode = false
@@ -2260,6 +2946,7 @@ pick_mod_icon_btn.addEventListener("click", async () => {
     const res = await window.pywebview.api.pick_mod_icon()
     if (res && res.path) {
         pending_icon_path = res.path
+        pending_icon_data_url = ""
         create_mod_icon.src = res.preview_url
     }
 })
@@ -2328,6 +3015,7 @@ submit_create_mod_btn.addEventListener("click", async () => {
         version: editing_mod_mode ? bump_patch_version(create_mod_version.value) : create_mod_version.value,
         rules: create_mod_rules.value,
         icon_path: pending_icon_path,
+        icon_data_url: pending_icon_data_url,
         assets: pending_assets,
         is_edit: editing_mod_mode,
     })
@@ -2450,8 +3138,8 @@ if (copy_ai_prompt_btn) {
         const mod_id = (create_mod_id && create_mod_id.value) || last_created_folder || "<mod_id>"
         const has_code = mod_state_badge && mod_state_badge.classList.contains("ready")
         const msg = has_code
-            ? `Re-read mods/${mod_id}/AGENTS.md — the prompt changed. Update mod.js and mod.css to match, then re-pack with python tools/pack_mod.py ${mod_id}.`
-            : `Read mods/${mod_id}/AGENTS.md and build this mod (mod.js and mod.css), then pack it with python tools/pack_mod.py ${mod_id}.`
+            ? "update this mod"
+            : "build this mod"
         try {
             await navigator.clipboard.writeText(msg)
             const span = copy_ai_prompt_btn.querySelector("span")
@@ -2642,9 +3330,11 @@ if (typeof create_mod_icon !== "undefined" && create_mod_icon) {
         const item = pending_assets[idx]
         if (item.path) {
             pending_icon_path = item.path
+            pending_icon_data_url = ""
             create_mod_icon.src = item.data_url || `file:///${item.path.replace(/\\/g, "/")}`
         } else if (item.data_url) {
             pending_icon_path = ""
+            pending_icon_data_url = item.data_url
             create_mod_icon.src = item.data_url
         }
     })
@@ -2686,9 +3376,11 @@ window.addEventListener("pointerup", (e) => {
         if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
             if (item.path) {
                 pending_icon_path = item.path
+                pending_icon_data_url = ""
                 create_mod_icon.src = item.data_url || `file:///${item.path.replace(/\\/g, "/")}`
             } else if (item.data_url) {
                 pending_icon_path = ""
+                pending_icon_data_url = item.data_url
                 create_mod_icon.src = item.data_url
             }
             return

@@ -42,8 +42,29 @@ function create_piece(type, color, extra = {}) {
 // simple move helpers
 // --------------------
 
+// --------------------
+// dynamic board geometry
+// --------------------
+
+let board_rows = 8
+let board_cols = 8
+const disabled_tiles = new Set()
+
+function tile_key(row, col) {
+    return `${row},${col}`
+}
+
+function get_board_size() {
+    return { rows: board_rows, cols: board_cols }
+}
+
+function is_tile_enabled(row, col) {
+    if (row < 0 || row >= board_rows || col < 0 || col >= board_cols) return false
+    return !disabled_tiles.has(tile_key(row, col))
+}
+
 function in_bounds(row, col) {
-    return row >= 0 && row < 8 && col >= 0 && col < 8
+    return is_tile_enabled(row, col)
 }
 
 function slide_moves(grid, from, piece, dirs) {
@@ -198,21 +219,27 @@ for (const item of standard_pieces) {
 // check, castling, legal moves
 // --------------------
 
-function find_king(grid, color) {
-    for (let r = 0; r < 8; r++) {
-        for (let c = 0; c < 8; c++) {
+function find_kings(grid, color) {
+    const kings = []
+    for (let r = 0; r < grid.length; r++) {
+        for (let c = 0; c < grid[r].length; c++) {
             const p = grid[r][c]
             if (p && p.type === "k" && p.color === color) {
-                return { row: r, col: c }
+                kings.push({ row: r, col: c })
             }
         }
     }
-    return null
+    return kings
 }
 
-function is_square_attacked(grid, row, col, by_color) {
-    for (let r = 0; r < 8; r++) {
-        for (let c = 0; c < 8; c++) {
+function find_king(grid, color) {
+    const kings = find_kings(grid, color)
+    return kings.length ? kings[0] : null
+}
+
+function is_square_attacked(grid, row, col, by_color, last_move = null) {
+    for (let r = 0; r < grid.length; r++) {
+        for (let c = 0; c < grid[r].length; c++) {
             const p = grid[r][c]
             if (!p || p.color !== by_color) continue
             if (p.type === "p") {
@@ -222,18 +249,22 @@ function is_square_attacked(grid, row, col, by_color) {
             }
             const def = get_piece_def(p.type)
             if (!def || typeof def.get_moves !== "function") continue
-            const moves = def.get_moves(grid, { row: r, col: c }, p)
+            const moves = def.get_moves(grid, { row: r, col: c }, p, last_move)
+            if (!Array.isArray(moves)) {
+                // free-moving custom pieces returning null do not auto-check every square
+                continue
+            }
             if (moves.some((m) => m.row === row && m.col === col)) return true
         }
     }
     return false
 }
 
-function is_in_check(grid, color) {
-    const king = find_king(grid, color)
-    if (!king) return false
+function is_in_check(grid, color, last_move = null) {
+    const kings = find_kings(grid, color)
+    if (!kings.length) return false
     const enemy = color === "w" ? "b" : "w"
-    return is_square_attacked(grid, king.row, king.col, enemy)
+    return kings.some((k) => is_square_attacked(grid, k.row, k.col, enemy, last_move))
 }
 
 function simulate_move(grid, from, to) {
@@ -277,27 +308,33 @@ function get_legal_moves(grid, from, piece, last_move = null) {
     const def = get_piece_def(piece.type)
     if (!def || typeof def.get_moves !== "function") return null
 
+    const piece_moves = def.get_moves(grid, from, piece, last_move)
+    if (!Array.isArray(piece_moves)) return null
+
     const raw = [
-        ...def.get_moves(grid, from, piece, last_move),
+        ...piece_moves,
         ...get_castle_moves(grid, from, piece),
     ]
 
     return raw.filter((to) => {
+        if (!to || !in_bounds(to.row, to.col)) return false
         const next = simulate_move(grid, from, to)
         // remove en passant pawn in simulation too
         if (piece.type === "p" && from.col !== to.col && !grid[to.row][to.col]) {
             next[from.row][to.col] = null
         }
-        return !is_in_check(next, piece.color)
+        return !is_in_check(next, piece.color, last_move)
     })
 }
 
 function has_any_legal_move(grid, color, last_move = null) {
-    for (let r = 0; r < 8; r++) {
-        for (let c = 0; c < 8; c++) {
+    for (let r = 0; r < grid.length; r++) {
+        for (let c = 0; c < grid[r].length; c++) {
             const p = grid[r][c]
             if (!p || p.color !== color) continue
             const moves = get_legal_moves(grid, { row: r, col: c }, p, last_move)
+            // free-moving custom pieces returning null always have a legal move
+            if (moves === null) return true
             if (Array.isArray(moves) && moves.length > 0) return true
         }
     }

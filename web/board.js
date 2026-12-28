@@ -94,6 +94,14 @@ const sound_files = {
     capture: "assets/sounds/capture.mp3",
     check: "assets/sounds/check.mp3",
     notify: "assets/sounds/genericnotify.mp3",
+    error: "assets/sounds/error.mp3",
+    boom: "assets/sounds/boom.mp3",
+    coin: "assets/sounds/coin.mp3",
+    buy: "assets/sounds/buy.mp3",
+    pickup: "assets/sounds/pickup.mp3",
+    click: "assets/sounds/click.mp3",
+    splash: "assets/sounds/splash.mp3",
+    teleport: "assets/sounds/teleport.mp3",
 }
 
 // preload small pools so rapid moves never drop sounds while decoding
@@ -113,6 +121,36 @@ for (const [name, src] of Object.entries(sound_files)) {
     sound_pool_idx[name] = 0
 }
 
+let audio_unlocked = false
+
+function unlock_audio_pools() {
+    if (audio_unlocked) return
+    audio_unlocked = true
+    for (const pool of Object.values(sound_pools)) {
+        for (const a of pool) {
+            try {
+                a.muted = true
+                const p = a.play()
+                const reset = () => {
+                    a.pause()
+                    a.currentTime = 0
+                    a.muted = false
+                }
+                if (p && typeof p.then === "function") {
+                    p.then(reset).catch(() => { a.muted = false })
+                } else {
+                    reset()
+                }
+            } catch {
+                a.muted = false
+            }
+        }
+    }
+}
+
+window.addEventListener("pointerdown", unlock_audio_pools, { once: true, passive: true })
+window.addEventListener("keydown", unlock_audio_pools, { once: true, passive: true })
+
 function play_sound(name) {
     const pool = sound_pools[name]
     if (!pool || !pool.length) return
@@ -120,6 +158,7 @@ function play_sound(name) {
     sound_pool_idx[name] = (idx + 1) % pool.length
     const audio = pool[idx]
     try {
+        audio.muted = false
         audio.currentTime = 0
         const p = audio.play()
         if (p && typeof p.catch === "function") {
@@ -151,8 +190,16 @@ let flipped = false
 let square_els = []
 
 // history stores snapshots and structured move data so custom pieces need no letter codes
-let history = [{ grid: clone_grid(grid), last_move: null, move: null }]
+let history = [{ grid: clone_grid(grid), last_move: null, move: null, turn: "w", mod_state: {}, shape: { rows: 8, cols: 8, disabled: [] }, turn_id: "0-init" }]
 let history_index = 0
+
+// board pan and zoom state for large custom boards
+let board_pan_x = 0
+let board_pan_y = 0
+let board_zoom = 1
+let board_pan_drag = null
+const board_pan_hint_el = document.getElementById("board-pan-hint")
+const board_wrap_el = document.querySelector(".board-wrap")
 
 // right click annotations
 let marked_squares = new Map()
@@ -366,17 +413,26 @@ function render_captured() {
     fill(opp_captured_el, by_color[my_color === "w" ? "b" : "w"])
 }
 
-function position_key(g, turn) {
-    return turn + ":" + g.map((r) => r.map((p) => (p ? p.color + p.type : ".")).join("")).join("/")
+function position_key(g, turn, shape = null) {
+    const shape_part = shape
+        ? `${shape.rows}x${shape.cols}:${(shape.disabled || []).slice().sort().join(";")}`
+        : `${g.length}x${(g[0] && g[0].length) || 0}:`
+    const grid_part = g.map((r) => r.map((p) => (p ? `${p.color}:${p.type}` : ".")).join(",")).join("/")
+    return `${turn}|${shape_part}|${grid_part}`
 }
 
 function is_insufficient_material(g) {
     const minors = []
-    for (let r = 0; r < 8; r++) {
-        for (let c = 0; c < 8; c++) {
+    for (let r = 0; r < g.length; r++) {
+        for (let c = 0; c < g[r].length; c++) {
             const p = g[r][c]
             if (!p || p.type === "k") continue
+            // treat any non-standard custom piece as sufficient material unless it opts out via meta
             if (p.type === "p" || p.type === "r" || p.type === "q") return false
+            if (p.type !== "b" && p.type !== "n") {
+                const def = get_piece_def(p.type)
+                if (!def || !def.meta || !def.meta.minor_material) return false
+            }
             minors.push(p)
         }
     }
@@ -385,9 +441,9 @@ function is_insufficient_material(g) {
 
 function is_threefold_repetition() {
     const counts = new Map()
-    for (let i = 0; i < history.length; i++) {
-        const turn = i % 2 === 0 ? "w" : "b"
-        const key = position_key(history[i].grid, turn)
+    for (let i = 0; i <= history_index && i < history.length; i++) {
+        const turn = get_turn_for_index(i)
+        const key = position_key(history[i].grid, turn, history[i].shape || null)
         const next = (counts.get(key) || 0) + 1
         if (next >= 3) return true
         counts.set(key, next)
@@ -399,7 +455,7 @@ function is_fifty_move_draw() {
     let half_moves = 0
     for (let i = history.length - 1; i >= 1; i--) {
         const mv = history[i].move
-        if (!mv || mv.captured || mv.piece.type === "p") break
+        if (!mv || !mv.piece || mv.captured || mv.piece.type === "p") break
         half_moves++
     }
     return half_moves >= 100
@@ -525,8 +581,19 @@ function clone_move(move) {
     }
 }
 
+function col_to_file(col) {
+    let n = col + 1
+    let label = ""
+    while (n > 0) {
+        n -= 1
+        label = String.fromCharCode(97 + (n % 26)) + label
+        n = Math.floor(n / 26)
+    }
+    return label
+}
+
 function to_algebraic(row, col) {
-    return `${files[col]}${8 - row}`
+    return `${col_to_file(col)}${board_rows - row}`
 }
 
 function sq_key(row, col) {
@@ -539,14 +606,14 @@ function is_same_sq(a, b) {
 
 function get_display_coords(visual_row, visual_col) {
     if (flipped) {
-        return { row: 7 - visual_row, col: 7 - visual_col }
+        return { row: board_rows - 1 - visual_row, col: board_cols - 1 - visual_col }
     }
     return { row: visual_row, col: visual_col }
 }
 
 function get_visual_coords(row, col) {
     if (flipped) {
-        return { vr: 7 - row, vc: 7 - col }
+        return { vr: board_rows - 1 - row, vc: board_cols - 1 - col }
     }
     return { vr: row, vc: col }
 }
@@ -561,9 +628,11 @@ function get_square_from_point(client_x, client_y) {
     ) {
         return null
     }
-    const vc = Math.floor(((client_x - rect.left) / rect.width) * 8)
-    const vr = Math.floor(((client_y - rect.top) / rect.height) * 8)
-    return get_display_coords(vr, vc)
+    const vc = Math.floor(((client_x - rect.left) / rect.width) * board_cols)
+    const vr = Math.floor(((client_y - rect.top) / rect.height) * board_rows)
+    const sq = get_display_coords(vr, vc)
+    if (!in_bounds(sq.row, sq.col)) return null
+    return sq
 }
 
 function get_mark_color(event, is_arrow) {
@@ -578,15 +647,87 @@ function get_mark_color(event, is_arrow) {
 // movement and history
 // --------------------
 
+let turn_seq = 0
+
+function normalize_turn(value, fallback = "w") {
+    if (typeof value === "string" && value.trim()) {
+        return value.trim()
+    }
+    return fallback
+}
+
+function next_default_turn(turn) {
+    return turn === "w" ? "b" : "w"
+}
+
+function make_turn_id(ply, actor) {
+    turn_seq += 1
+    return `${ply}-${actor || "x"}-${turn_seq.toString(36)}`
+}
+
+function clone_mod_state(state) {
+    if (!state || typeof state !== "object") return {}
+    try {
+        return JSON.parse(JSON.stringify(state))
+    } catch {
+        return { ...state }
+    }
+}
+
+function get_turn_for_index(idx) {
+    const snap = history && history[idx]
+    if (snap && typeof snap.turn === "string" && snap.turn) {
+        return snap.turn
+    }
+    return idx % 2 === 0 ? "w" : "b"
+}
+
 function get_turn() {
-    // even ply count means white to move, odd means black
-    if (!Array.isArray(history) || history.length === 0) return "w"
-    return (history.length - 1) % 2 === 0 ? "w" : "b"
+    ensure_valid_turn_state()
+    return get_turn_for_index(history_index)
+}
+
+function get_turn_number() {
+    ensure_valid_turn_state()
+    return history_index
+}
+
+function get_history_snapshot(index = null) {
+    ensure_valid_turn_state()
+    const idx = Number.isInteger(index) ? index : history_index
+    return history[idx] || null
+}
+
+function get_mod_state_for(mod_id, fallback = null) {
+    const snap = get_history_snapshot()
+    if (!snap || !snap.mod_state || !Object.prototype.hasOwnProperty.call(snap.mod_state, mod_id)) {
+        return fallback
+    }
+    const val = snap.mod_state[mod_id]
+    try {
+        return JSON.parse(JSON.stringify(val))
+    } catch {
+        return val
+    }
+}
+
+function set_mod_state_for(mod_id, value) {
+    const snap = get_history_snapshot()
+    if (!snap) return null
+    if (!snap.mod_state || typeof snap.mod_state !== "object") {
+        snap.mod_state = {}
+    }
+    try {
+        snap.mod_state[mod_id] = JSON.parse(JSON.stringify(value))
+    } catch {
+        snap.mod_state[mod_id] = value
+    }
+    return snap.mod_state[mod_id]
 }
 
 function ensure_valid_turn_state() {
     if (!Array.isArray(history) || history.length === 0) {
-        history = [{ grid: clone_grid(grid), last_move: null, move: null }]
+        history = [{ grid: clone_grid(grid), last_move: null, move: null, turn: "w", mod_state: {}, shape: get_board_shape_snapshot(), turn_id: "0-init" }]
         history_index = 0
         return
     }
@@ -598,10 +739,22 @@ function ensure_valid_turn_state() {
 function can_pick_up(piece) {
     if (!piece || game_over || paused) return false
     if (in_online_game && net_state.status !== "connected") return false
-    if (net_state.status === "connected") {
-        if (history_index !== history.length - 1) return false
-        if (piece.color !== net_state.color) return false
+
+    const online = net_state.status === "connected"
+    if (online && history_index !== history.length - 1) return false
+
+    if (typeof run_can_pick_up_hooks === "function") {
+        const override = run_can_pick_up_hooks({
+            piece,
+            grid,
+            online,
+            my_color: online ? net_state.color : "w",
+            turn: get_turn(),
+        })
+        if (typeof override === "boolean") return override
     }
+
+    if (online && piece.color !== net_state.color) return false
 
     return true
 }
@@ -625,10 +778,14 @@ function is_premove_turn(piece) {
 
 let pending_premove = null
 
-function clear_premove() {
+function clear_premove(reason = "cancel") {
     if (!pending_premove) return
+    const prev = pending_premove
     pending_premove = null
     render_board()
+    if (typeof emit_mod_event === "function") {
+        emit_mod_event("premove_clear", { prev, reason })
+    }
 }
 
 function can_move(piece, from, to, is_remote = false) {
@@ -645,11 +802,29 @@ function can_move(piece, from, to, is_remote = false) {
         return false
     }
 
-    if (!is_remote && net_state.status === "connected") {
+    const online = net_state.status === "connected"
+    if (!is_remote && online) {
         if (history_index !== history.length - 1) return false
-        if (piece.color !== net_state.color) return false
         if (get_turn() !== net_state.color) return false
     }
+
+    if (typeof run_can_move_hooks === "function") {
+        const override = run_can_move_hooks({
+            piece,
+            from,
+            to,
+            target: grid[to.row][to.col],
+            grid,
+            last_move,
+            is_remote,
+            online,
+            turn: get_turn(),
+            my_color: online ? net_state.color : "w",
+        })
+        if (typeof override === "boolean") return override
+    }
+
+    if (!is_remote && online && piece.color !== net_state.color) return false
 
     const allowed = get_legal_moves(grid, from, piece, last_move)
     if (Array.isArray(allowed)) {
@@ -662,8 +837,8 @@ function can_move(piece, from, to, is_remote = false) {
 function get_square_center(row, col) {
     const rect = board_el.getBoundingClientRect()
     const { vr, vc } = get_visual_coords(row, col)
-    const sq_w = rect.width / 8
-    const sq_h = rect.height / 8
+    const sq_w = rect.width / board_cols
+    const sq_h = rect.height / board_rows
     return {
         x: rect.left + (vc + 0.5) * sq_w,
         y: rect.top + (vr + 0.5) * sq_h,
@@ -673,17 +848,23 @@ function get_square_center(row, col) {
 function animate_piece_move(piece, from, to) {
     const start = get_square_center(from.row, from.col)
     const end = get_square_center(to.row, to.col)
+    const rect = board_el.getBoundingClientRect()
+    const tile_w = rect.width / board_cols
+    const tile_h = rect.height / board_rows
+    const size = Math.min(tile_w, tile_h) * 0.86
     const el = document.createElement("img")
     el.className = "anim-piece"
     el.src = get_piece_sprite(piece)
     el.alt = ""
+    el.style.width = `${size}px`
+    el.style.height = `${size}px`
     el.style.left = `${start.x}px`
     el.style.top = `${start.y}px`
     document.body.appendChild(el)
 
     // keep destination hidden while the clone slides in
     const { vr, vc } = get_visual_coords(to.row, to.col)
-    const dest_slot = square_els[vr * 8 + vc]
+    const dest_slot = square_els[vr * board_cols + vc]
     if (dest_slot && dest_slot.img_el) {
         dest_slot.img_el.style.opacity = "0"
     }
@@ -730,9 +911,10 @@ function select_square(sq) {
     }
 }
 
-function prompt_promotion(color, on_pick) {
+function prompt_promotion(color, on_pick, choices = ["q", "r", "b", "n"]) {
     promo_choices.innerHTML = ""
-    for (const type of ["q", "r", "b", "n"]) {
+    const list = Array.isArray(choices) && choices.length ? choices : ["q", "r", "b", "n"]
+    for (const type of list) {
         const btn = document.createElement("button")
         btn.type = "button"
         btn.className = "btn promo-btn"
@@ -749,9 +931,324 @@ function prompt_promotion(color, on_pick) {
     promo_modal.hidden = false
 }
 
-function move_piece(from, to, animate = false, is_remote = false, promotion = null) {
+// --------------------
+// turn switching pipeline
+// --------------------
+
+function check_game_end_conditions(actor_color, captured, next_in_check) {
+    const next_turn = get_turn()
+    if (!in_online_game && net_state.status !== "connected") return
+    const prev_snap = history_index > 0 ? history[history_index - 1] : null
+    const had_king_before = Boolean(prev_snap && find_king(prev_snap.grid, next_turn))
+    // only end for missing king if it was captured or actually existed on the previous turn
+    if ((captured && captured.type === "k") || (had_king_before && !find_king(grid, next_turn))) {
+        end_game(actor_color, "king captured", false)
+    } else if (!has_any_legal_move(grid, next_turn, last_move)) {
+        if (next_in_check) {
+            end_game(actor_color, "checkmate", false)
+        } else {
+            end_draw("stalemate", false)
+        }
+    } else if (is_insufficient_material(grid)) {
+        end_draw("insufficient material", false)
+    } else if (is_threefold_repetition()) {
+        end_draw("threefold repetition", false)
+    } else if (is_fifty_move_draw()) {
+        end_draw("50-move rule", false)
+    }
+}
+
+function get_board_shape_snapshot() {
+    return {
+        rows: board_rows,
+        cols: board_cols,
+        disabled: Array.from(disabled_tiles),
+    }
+}
+
+function restore_board_shape_snapshot(shape) {
+    if (!shape || typeof shape !== "object") return false
+    const next_r = Math.max(1, Math.min(100, Math.floor(Number(shape.rows) || board_rows)))
+    const next_c = Math.max(1, Math.min(100, Math.floor(Number(shape.cols) || board_cols)))
+    const size_changed = next_r !== board_rows || next_c !== board_cols
+    board_rows = next_r
+    board_cols = next_c
+    disabled_tiles.clear()
+    if (Array.isArray(shape.disabled)) {
+        for (const k of shape.disabled) {
+            if (typeof k === "string") disabled_tiles.add(k)
+        }
+    }
+    if (size_changed) {
+        apply_board_dimensions_css()
+        init_board_dom()
+    }
+    return size_changed
+}
+
+function is_board_pannable() {
+    return board_rows > 12 || board_cols > 12 || board_zoom > 1.01
+}
+
+function update_board_view_transform() {
+    if (!board_wrap_el || !board_el) return
+    const vw = board_wrap_el.clientWidth
+    const vh = board_wrap_el.clientHeight
+    if (!vw || !vh) return
+    const pannable = is_board_pannable()
+
+    if (!pannable) {
+        board_pan_x = 0
+        board_pan_y = 0
+        board_zoom = 1
+        // keep tiles strictly square on rectangular boards like 8x11
+        const tile = Math.min(vw / board_cols, vw / board_rows)
+        const bw = Math.round(board_cols * tile)
+        const bh = Math.round(board_rows * tile)
+        const ox = Math.round((vw - bw) / 2)
+        const t = ox ? `translate(${ox}px, 0px)` : ""
+        board_wrap_el.style.height = `${bh}px`
+        board_el.style.width = `${bw}px`
+        board_el.style.height = `${bh}px`
+        board_el.style.transform = t
+        if (arrow_layer) {
+            arrow_layer.style.width = `${bw}px`
+            arrow_layer.style.height = `${bh}px`
+            arrow_layer.style.transform = t
+        }
+        if (board_pan_hint_el) board_pan_hint_el.hidden = true
+        return
+    }
+
+    const base_tile = Math.max(36, Math.min(vw / Math.min(board_cols, 12), vh / Math.min(board_rows, 12)))
+    const tile = base_tile * board_zoom
+    const bw = Math.max(vw, Math.round(board_cols * tile))
+    const bh = Math.max(vh, Math.round(board_rows * tile))
+
+    const min_x = Math.min(0, vw - bw)
+    const min_y = Math.min(0, vh - bh)
+    board_pan_x = Math.max(min_x, Math.min(0, board_pan_x))
+    board_pan_y = Math.max(min_y, Math.min(0, board_pan_y))
+
+    const t = `translate(${board_pan_x}px, ${board_pan_y}px)`
+    board_el.style.width = `${bw}px`
+    board_el.style.height = `${bh}px`
+    board_el.style.transform = t
+    if (arrow_layer) {
+        arrow_layer.style.width = `${bw}px`
+        arrow_layer.style.height = `${bh}px`
+        arrow_layer.style.transform = t
+    }
+    if (board_pan_hint_el) {
+        board_pan_hint_el.hidden = false
+    }
+}
+
+function append_history_snapshot({ move = null, turn, mod_state = {}, turn_id = null, shape = null }) {
+    const ply = history.length
+    const resolved_turn = normalize_turn(turn, next_default_turn(get_turn_for_index(history_index)))
+    const resolved_id = turn_id || make_turn_id(ply, move && move.piece ? move.piece.color : resolved_turn)
+    history.push({
+        grid: clone_grid(grid),
+        last_move: clone_move(last_move),
+        move,
+        turn: resolved_turn,
+        mod_state: clone_mod_state(mod_state),
+        shape: shape ? { rows: shape.rows, cols: shape.cols, disabled: Array.isArray(shape.disabled) ? [...shape.disabled] : [] } : get_board_shape_snapshot(),
+        turn_id: resolved_id,
+    })
+    history_index = history.length - 1
+    return history[history_index]
+}
+
+function is_duplicate_turn_id(turn_id) {
+    if (!turn_id) return false
+    const snap = get_history_snapshot()
+    return Boolean(snap && snap.turn_id && snap.turn_id === turn_id)
+}
+
+function run_premove_if_ready() {
+    if (game_over || paused || !pending_premove) return
+    if (get_turn() !== net_state.color) return
+    const pm = pending_premove
+    pending_premove = null
+    if (typeof emit_mod_event === "function") {
+        emit_mod_event("premove_exec", { from: pm.from, to: pm.to, piece: grid[pm.from.row][pm.from.col] })
+    }
+    move_piece(pm.from, pm.to, true, false, null)
+}
+
+function commit_turn(options = {}) {
+    ensure_valid_turn_state()
+    if (options.turn_id && is_duplicate_turn_id(options.turn_id)) {
+        return { prev_turn: get_turn(), turn: get_turn(), history_index, duplicate: true }
+    }
+
+    // branch off if committing while viewing an older snapshot
+    if (history_index < history.length - 1) {
+        history = history.slice(0, history_index + 1)
+    }
+
+    const prev_snap = history[history_index]
+    const base_turn_id = prev_snap ? (prev_snap.turn_id || null) : null
+    const prev_turn = get_turn_for_index(history_index)
+    const actor = normalize_turn(options.actor, prev_turn)
+    const is_remote = Boolean(options.is_remote)
+    const reason = options.reason || "move"
+    const move = options.move || null
+    const base_next = normalize_turn(options.next_turn, next_default_turn(prev_turn))
+
+    const turn_ctx = {
+        prev_turn,
+        next_turn: base_next,
+        actor,
+        reason,
+        move,
+        is_remote,
+        grid,
+        last_move,
+        history_index: history_index + 1,
+        locked: false,
+        locked_by: null,
+    }
+
+    if (!options.skip_turn_hooks && typeof run_turn_switch_hooks === "function") {
+        run_turn_switch_hooks(turn_ctx)
+    }
+
+    const next_turn = normalize_turn(turn_ctx.next_turn, next_default_turn(prev_turn))
+
+    // merge snapshot mod state cleanly so rewinding restores every mod at this turn
+    const mod_state = clone_mod_state(prev_snap.mod_state)
+    if (options.mod_state && typeof options.mod_state === "object") {
+        Object.assign(mod_state, clone_mod_state(options.mod_state))
+    }
+
+    const snap = append_history_snapshot({
+        move,
+        turn: next_turn,
+        mod_state,
+        turn_id: options.turn_id || null,
+    })
+
+    select_square(null)
+    clear_annotations()
+    render_board()
+    render_history()
+    render_captured()
+    update_turn_ui()
+
+    if (options.animate && options.animate_piece && options.animate_from && options.animate_to) {
+        animate_piece_move(options.animate_piece, options.animate_from, options.animate_to)
+    }
+
+    const result = {
+        prev_turn,
+        turn: next_turn,
+        next_turn,
+        actor,
+        reason,
+        history_index,
+        ply: history_index,
+        turn_id: snap.turn_id,
+        mod_state: snap.mod_state,
+        locked_by: turn_ctx.locked_by,
+    }
+
+    if (options.on_committed && typeof options.on_committed === "function") {
+        options.on_committed(result)
+    }
+
+    if (typeof emit_mod_event === "function") {
+        emit_mod_event("turn_change", {
+            ...result,
+            move,
+            is_remote,
+            grid,
+        })
+    }
+
+    // refresh result mod_state after turn_change so outgoing packets include per-turn updates
+    result.mod_state = clone_mod_state(snap.mod_state)
+
+    if (options.on_sync && typeof options.on_sync === "function") {
+        options.on_sync({ ...result, base_turn_id })
+    }
+
+    const check_color = (!in_online_game && net_state.status !== "connected")
+        ? next_default_turn(actor)
+        : next_turn
+    const next_in_check = is_in_check(grid, check_color)
+    if (options.sound !== false) {
+        if (typeof options.sound === "string") {
+            play_sound(options.sound)
+        } else if (next_in_check) {
+            play_sound("check")
+        } else if (move && move.captured) {
+            play_sound("capture")
+        } else {
+            play_sound("move")
+        }
+    }
+
+    render_captured()
+
+    if (options.check_end !== false) {
+        check_game_end_conditions(actor, move ? move.captured : null, next_in_check)
+    }
+
+    if (options.sync && !is_remote && net_state.status === "connected") {
+        send_net_event("turn_action", {
+            grid: clone_grid(grid),
+            last_move: clone_move(last_move),
+            move,
+            actor,
+            reason,
+            next_turn,
+            mod_state: result.mod_state,
+            shape: snap.shape,
+            ply: history_index,
+            turn_id: snap.turn_id,
+            base_turn_id,
+        })
+    }
+
+    if (is_remote) {
+        run_premove_if_ready()
+    }
+
+    return result
+}
+
+function pass_turn(options = {}) {
+    if (game_over || paused) return null
+    const actor = normalize_turn(options.actor, get_turn())
+    return commit_turn({
+        ...options,
+        actor,
+        reason: options.reason || "pass",
+        move: options.move || {
+            piece: null,
+            from: null,
+            to: null,
+            captured: null,
+            promotion: null,
+            label: options.label || `${actor === "w" ? "white" : "black"} passed`,
+        },
+        sync: options.sync !== false,
+        sound: options.sound !== undefined ? options.sound : "notify",
+    })
+}
+
+function move_piece(from, to, animate = false, is_remote = false, promotion = null, remote_turn_meta = null) {
     if (is_remote && history_index !== history.length - 1) {
         go_to_history(history.length - 1)
+    }
+    if (is_remote && remote_turn_meta && is_duplicate_turn_id(remote_turn_meta.turn_id)) {
+        return false
+    }
+    if (is_remote && remote_turn_meta && remote_turn_meta.shape) {
+        restore_board_shape_snapshot(remote_turn_meta.shape)
     }
 
     const piece = grid[from.row][from.col]
@@ -761,15 +1258,30 @@ function move_piece(from, to, animate = false, is_remote = false, promotion = nu
         selected = null
         legal_moves = []
         render_board()
+        if (typeof emit_mod_event === "function") {
+            emit_mod_event("premove_set", { from: { ...pending_premove.from }, to: { ...pending_premove.to }, piece })
+        }
         return true
     }
     if (!can_move(piece, from, to, is_remote)) return false
 
-    const is_promo = piece.type === "p" && (to.row === 0 || to.row === 7)
+    const promo_ctx = {
+        piece,
+        from,
+        to,
+        grid,
+        is_remote,
+        is_promo: piece.type === "p" && (to.row === 0 || to.row === 7),
+        choices: ["q", "r", "b", "n"],
+    }
+    if (typeof run_promotion_hooks === "function") {
+        run_promotion_hooks(promo_ctx)
+    }
+    const is_promo = Boolean(promo_ctx.is_promo)
     if (is_promo && !is_remote && !promotion) {
         prompt_promotion(piece.color, (chosen) => {
             move_piece(from, to, animate, false, chosen)
-        })
+        }, promo_ctx.choices)
         return true
     }
 
@@ -780,32 +1292,37 @@ function move_piece(from, to, animate = false, is_remote = false, promotion = nu
         grid[from.row][to.col] = null
     }
 
-    const final_type = is_promo ? (promotion || "q") : piece.type
+    if (typeof run_before_move_hooks === "function") {
+        const before_ctx = run_before_move_hooks({
+            piece,
+            from,
+            to,
+            captured,
+            promotion: is_promo ? (promotion || promo_ctx.choices[0] || "q") : null,
+            grid,
+            last_move,
+            is_remote,
+        })
+        if (before_ctx.cancelled) {
+            render_board()
+            return false
+        }
+        captured = before_ctx.captured
+    }
+
+    const final_type = is_promo ? (promotion || promo_ctx.choices[0] || "q") : piece.type
     grid[to.row][to.col] = { ...piece, type: final_type, moved: true }
     grid[from.row][from.col] = null
 
     last_move = { from, to }
 
-    // branch off if we moved while viewing an older snapshot
-    if (history_index < history.length - 1) {
-        history = history.slice(0, history_index + 1)
-    }
-
-    history.push({
-        grid: clone_grid(grid),
-        last_move: clone_move(last_move),
-        move: {
-            piece: { ...piece },
-            from: { ...from },
-            to: { ...to },
-            captured: captured ? { ...captured } : null,
-            promotion: is_promo ? final_type : null,
-        },
-    })
-    history_index = history.length - 1
-
+    // run piece on_move before snapshotting history so castling and mod effects stay in history
     const def = get_piece_def(piece.type)
-    if (def && typeof def.on_move === "function") {
+    const has_custom_on_move = Boolean(def && typeof def.on_move === "function" && !["p", "r", "n", "b", "q", "k"].includes(piece.type))
+    const adopt_remote_grid = Boolean(is_remote && remote_turn_meta && Array.isArray(remote_turn_meta.grid))
+    if (adopt_remote_grid) {
+        grid = clone_grid(remote_turn_meta.grid)
+    } else if (def && typeof def.on_move === "function") {
         def.on_move({
             grid,
             piece: grid[to.row][to.col],
@@ -818,78 +1335,78 @@ function move_piece(from, to, animate = false, is_remote = false, promotion = nu
         })
     }
 
-    select_square(null)
-    clear_annotations()
-    render_board()
-    render_history()
-    render_captured()
-    update_turn_ui()
-
-    if (animate) {
-        animate_piece_move(piece, from, to)
+    const move_obj = {
+        piece: { ...piece },
+        from: { ...from },
+        to: { ...to },
+        captured: captured ? { ...captured } : null,
+        promotion: is_promo ? final_type : null,
     }
 
-    if (!is_remote && net_state.status === "connected") {
-        send_net_event("move", { from, to, promotion: is_promo ? final_type : null })
-    }
+    const has_authoritative_turn = Boolean(is_remote && remote_turn_meta && remote_turn_meta.next_turn)
 
-    const next_turn = get_turn()
-    if (typeof emit_mod_event === "function") {
-        emit_mod_event("after_move", {
-            grid,
-            piece: grid[to.row][to.col],
-            from,
-            to,
-            captured,
-            promotion: is_promo ? final_type : null,
-            is_remote,
-            next_turn,
-        })
-    }
-    const next_in_check = is_in_check(grid, next_turn)
-    if (next_in_check) {
-        play_sound("check")
-    } else if (captured) {
-        play_sound("capture")
-    } else {
-        play_sound("move")
-    }
-
-    render_captured()
-
-    if (in_online_game || net_state.status === "connected") {
-        // backup win check in case a mod lets the king get captured or removed
-        if ((captured && captured.type === "k") || !find_king(grid, next_turn)) {
-            end_game(piece.color, "king captured", false)
-        } else if (!has_any_legal_move(grid, next_turn, last_move)) {
-            if (next_in_check) {
-                end_game(piece.color, "checkmate", false)
-            } else {
-                end_draw("stalemate", false)
+    commit_turn({
+        move: move_obj,
+        actor: piece.color,
+        reason: "move",
+        is_remote,
+        next_turn: has_authoritative_turn ? remote_turn_meta.next_turn : undefined,
+        mod_state: has_authoritative_turn ? remote_turn_meta.mod_state : undefined,
+        shape: is_remote && remote_turn_meta ? remote_turn_meta.shape : null,
+        turn_id: is_remote && remote_turn_meta ? remote_turn_meta.turn_id : null,
+        skip_turn_hooks: has_authoritative_turn,
+        animate,
+        animate_piece: piece,
+        animate_from: from,
+        animate_to: to,
+        on_committed: ({ next_turn }) => {
+            if (typeof emit_mod_event === "function") {
+                emit_mod_event("after_move", {
+                    grid,
+                    piece: grid[to.row][to.col],
+                    from,
+                    to,
+                    captured,
+                    promotion: is_promo ? final_type : null,
+                    is_remote,
+                    next_turn,
+                })
             }
-        } else if (is_insufficient_material(grid)) {
-            end_draw("insufficient material", false)
-        } else if (is_threefold_repetition()) {
-            end_draw("threefold repetition", false)
-        } else if (is_fifty_move_draw()) {
-            end_draw("50-move rule", false)
-        }
-    }
-
-    if (is_remote && !game_over && !paused && pending_premove && get_turn() === net_state.color) {
-        const pm = pending_premove
-        pending_premove = null
-        move_piece(pm.from, pm.to, true, false, null)
-    }
+        },
+        on_sync: ({ next_turn, mod_state, ply, turn_id, base_turn_id }) => {
+            if (!is_remote && net_state.status === "connected") {
+                // send resolved turn, mod state, shape, and custom on_move grid so opponent never diverges
+                send_net_event("move", {
+                    from,
+                    to,
+                    promotion: is_promo ? final_type : null,
+                    next_turn,
+                    mod_state,
+                    shape: get_board_shape_snapshot(),
+                    grid: has_custom_on_move ? clone_grid(grid) : null,
+                    ply,
+                    turn_id,
+                    base_turn_id,
+                })
+            }
+        },
+    })
 
     return true
 }
 
 function rewind_move(is_remote = false) {
     if (history.length <= 1) return
+    const prev_index = history_index
+    const prev_turn = get_turn()
+    const had_premove = pending_premove
+    pending_premove = null
     history.pop()
     history_index = history.length - 1
     const snap = history[history_index]
+    if (snap.shape) {
+        restore_board_shape_snapshot(snap.shape)
+    }
     grid = clone_grid(snap.grid)
     last_move = clone_move(snap.last_move)
     selected = null
@@ -902,14 +1419,27 @@ function rewind_move(is_remote = false) {
     if (!is_remote && net_state.status === "connected") {
         send_net_event("rewind", {})
     }
+    if (typeof emit_mod_event === "function") {
+        if (had_premove) {
+            emit_mod_event("premove_clear", { prev: had_premove, reason: "rewind" })
+        }
+        const turn = get_turn()
+        emit_mod_event("rewind", { index: history_index, prev_index, prev_turn, turn, is_remote, history })
+        emit_mod_event("history_change", { index: history_index, prev_index, history, reason: "rewind" })
+        emit_mod_event("turn_change", { prev_turn, turn, history_index, ply: history_index, reason: "rewind", is_remote, grid })
+    }
 }
 
 function go_to_history(index) {
     const clamped = Math.max(0, Math.min(history.length - 1, index))
     if (clamped === history_index) return
     const prev_index = history_index
+    const prev_turn = get_turn()
     history_index = clamped
     const snap = history[history_index]
+    if (snap.shape) {
+        restore_board_shape_snapshot(snap.shape)
+    }
     grid = clone_grid(snap.grid)
     last_move = clone_move(snap.last_move)
     selected = null
@@ -917,10 +1447,14 @@ function go_to_history(index) {
     render_board()
     render_history()
     render_captured()
+    update_turn_ui()
 
+    const cur_turn = get_turn()
     if (clamped === prev_index + 1 && snap.move) {
-        animate_piece_move(snap.move.piece, snap.move.from, snap.move.to)
-        if (is_in_check(grid, clamped % 2 === 0 ? "w" : "b")) {
+        if (snap.move.piece && snap.move.from && snap.move.to) {
+            animate_piece_move(snap.move.piece, snap.move.from, snap.move.to)
+        }
+        if (is_in_check(grid, cur_turn)) {
             play_sound("check")
         } else if (snap.move.captured) {
             play_sound("capture")
@@ -929,11 +1463,16 @@ function go_to_history(index) {
         }
     } else if (clamped === prev_index - 1 && history[prev_index] && history[prev_index].move) {
         const prev_move = history[prev_index].move
-        animate_piece_move(prev_move.piece, prev_move.to, prev_move.from)
+        if (prev_move.piece && prev_move.from && prev_move.to) {
+            animate_piece_move(prev_move.piece, prev_move.to, prev_move.from)
+        }
         play_sound(prev_move.captured ? "capture" : "move")
     }
     if (typeof emit_mod_event === "function") {
-        emit_mod_event("history_change", { index: history_index, prev_index, history })
+        emit_mod_event("history_change", { index: history_index, prev_index, history, reason: "navigate" })
+        if (cur_turn !== prev_turn) {
+            emit_mod_event("turn_change", { prev_turn, turn: cur_turn, history_index, ply: history_index, reason: "navigate", is_remote: false, grid })
+        }
     }
 }
 
@@ -974,12 +1513,19 @@ function reset_board(is_remote = false) {
     }
     const back_hint = document.getElementById("back-to-mod-hint")
     if (back_hint) back_hint.hidden = true
+    if (typeof disabled_tiles !== "undefined") disabled_tiles.clear()
+    if (board_rows !== 8 || board_cols !== 8) {
+        board_rows = 8
+        board_cols = 8
+        apply_board_dimensions_css()
+        init_board_dom()
+    }
     grid = build_start_position()
     selected = null
     last_move = null
     pending_premove = null
     set_paused(false, true)
-    history = [{ grid: clone_grid(grid), last_move: null, move: null }]
+    history = [{ grid: clone_grid(grid), last_move: null, move: null, turn: "w", mod_state: {}, shape: get_board_shape_snapshot(), turn_id: "0-init" }]
     history_index = 0
     piece_drag = null
     right_drag = null
@@ -999,6 +1545,7 @@ function reset_board(is_remote = false) {
     }
     if (typeof emit_mod_event === "function") {
         emit_mod_event("reset", { is_remote })
+        emit_mod_event("turn_change", { prev_turn: null, turn: "w", history_index: 0, ply: 0, reason: "reset", is_remote, grid })
     }
 }
 
@@ -1022,12 +1569,125 @@ function create_piece_el(piece) {
     return img
 }
 
+function apply_board_dimensions_css() {
+    board_el.style.setProperty("--board-rows", String(board_rows))
+    board_el.style.setProperty("--board-cols", String(board_cols))
+    if (arrow_layer) {
+        arrow_layer.setAttribute("viewBox", `0 0 ${board_cols * 100} ${board_rows * 100}`)
+    }
+    update_board_view_transform()
+}
+
+function set_board_size(rows, cols, options = {}) {
+    const next_r = Math.max(1, Math.min(100, Math.floor(Number(rows) || 8)))
+    const next_c = Math.max(1, Math.min(100, Math.floor(Number(cols) || 8)))
+    const next_grid = Array.from({ length: next_r }, (_, r) =>
+        Array.from({ length: next_c }, (_, c) => {
+            if (options.preserve && grid[r] && grid[r][c]) {
+                return { ...grid[r][c] }
+            }
+            return null
+        })
+    )
+    board_rows = next_r
+    board_cols = next_c
+    if (!options.preserve_mask) {
+        disabled_tiles.clear()
+    }
+    grid = next_grid
+    selected = null
+    legal_moves = []
+    last_move = null
+    apply_board_dimensions_css()
+    init_board_dom()
+    if (!options.keep_history) {
+        history = [{ grid: clone_grid(grid), last_move: null, move: null, turn: "w", mod_state: {}, shape: get_board_shape_snapshot(), turn_id: "0-init" }]
+        history_index = 0
+    }
+    clear_annotations()
+    render_board()
+    render_history()
+    render_captured()
+    update_turn_ui()
+    if (typeof emit_mod_event === "function") {
+        emit_mod_event("board_shape_change", { rows: board_rows, cols: board_cols })
+    }
+    return { rows: board_rows, cols: board_cols }
+}
+
+function set_tile_enabled(row, col, enabled = true) {
+    if (row < 0 || row >= board_rows || col < 0 || col >= board_cols) return false
+    const key = tile_key(row, col)
+    if (enabled) {
+        disabled_tiles.delete(key)
+    } else {
+        disabled_tiles.add(key)
+        if (grid[row] && grid[row][col]) {
+            grid[row][col] = null
+        }
+    }
+    render_board()
+    if (typeof emit_mod_event === "function") {
+        emit_mod_event("board_shape_change", { rows: board_rows, cols: board_cols, row, col, enabled: Boolean(enabled) })
+    }
+    return true
+}
+
+function set_board_shape(mask) {
+    disabled_tiles.clear()
+    if (typeof mask === "function") {
+        for (let r = 0; r < board_rows; r++) {
+            for (let c = 0; c < board_cols; c++) {
+                if (!mask(r, c)) {
+                    disabled_tiles.add(tile_key(r, c))
+                    if (grid[r] && grid[r][c]) grid[r][c] = null
+                }
+            }
+        }
+    } else if (Array.isArray(mask)) {
+        for (const item of mask) {
+            if (!item || !Number.isInteger(item.row) || !Number.isInteger(item.col)) continue
+            if (item.row >= 0 && item.row < board_rows && item.col >= 0 && item.col < board_cols) {
+                disabled_tiles.add(tile_key(item.row, item.col))
+                if (grid[item.row] && grid[item.row][item.col]) grid[item.row][item.col] = null
+            }
+        }
+    }
+    render_board()
+    if (typeof emit_mod_event === "function") {
+        emit_mod_event("board_shape_change", { rows: board_rows, cols: board_cols })
+    }
+}
+
+function reset_board_shape() {
+    disabled_tiles.clear()
+    if (board_rows !== 8 || board_cols !== 8) {
+        board_rows = 8
+        board_cols = 8
+        apply_board_dimensions_css()
+        init_board_dom()
+    }
+    if (typeof disabled_tiles !== "undefined") disabled_tiles.clear()
+    if (board_rows !== 8 || board_cols !== 8) {
+        board_rows = 8
+        board_cols = 8
+        apply_board_dimensions_css()
+        init_board_dom()
+    }
+    grid = build_start_position()
+    render_board()
+    if (typeof emit_mod_event === "function") {
+        emit_mod_event("board_shape_change", { rows: board_rows, cols: board_cols })
+    }
+}
+
 function init_board_dom() {
     board_el.innerHTML = ""
     square_els = []
+    apply_board_dimensions_css()
 
-    for (let vr = 0; vr < 8; vr++) {
-        for (let vc = 0; vc < 8; vc++) {
+    for (let vr = 0; vr < board_rows; vr++) {
+        for (let vc = 0; vc < board_cols; vc++) {
             const sq_el = document.createElement("div")
             sq_el.className = "square"
 
@@ -1047,18 +1707,34 @@ function init_board_dom() {
 }
 
 function render_board() {
-    if (!square_els.length) {
+    if (square_els.length !== board_rows * board_cols) {
         init_board_dom()
     }
 
     let idx = 0
-    for (let vr = 0; vr < 8; vr++) {
-        for (let vc = 0; vc < 8; vc++) {
+    for (let vr = 0; vr < board_rows; vr++) {
+        for (let vc = 0; vc < board_cols; vc++) {
             const slot = square_els[idx++]
             const { sq_el, rank_el, file_el, dot_el } = slot
             const { row, col } = get_display_coords(vr, vc)
             const is_light = (row + col) % 2 === 0
-            const piece = grid[row][col]
+            const enabled = is_tile_enabled(row, col)
+            const piece = enabled && grid[row] ? grid[row][col] : null
+
+            if (!enabled) {
+                sq_el.className = "square square-void"
+                sq_el.dataset.row = String(row)
+                sq_el.dataset.col = String(col)
+                dot_el.hidden = true
+                rank_el.textContent = ""
+                file_el.textContent = ""
+                if (slot.img_el) {
+                    slot.img_el.remove()
+                    slot.img_el = null
+                    slot.sprite_src = ""
+                }
+                continue
+            }
 
             const is_legal = legal_moves.some((m) => m.row === row && m.col === col)
             dot_el.hidden = !is_legal
@@ -1096,8 +1772,23 @@ function render_board() {
                 sq_el.classList.add("drag-over")
             }
 
-            rank_el.textContent = vc === 0 ? String(8 - row) : ""
-            file_el.textContent = vr === 7 ? files[col] : ""
+            if (typeof run_render_square_hooks === "function") {
+                run_render_square_hooks({
+                    el: sq_el,
+                    row,
+                    col,
+                    vr,
+                    vc,
+                    piece,
+                    grid,
+                    is_light,
+                    is_selected: is_same_sq(selected, { row, col }),
+                    is_legal,
+                })
+            }
+
+            rank_el.textContent = vc === 0 ? String(board_rows - row) : ""
+            file_el.textContent = vr === board_rows - 1 ? col_to_file(col) : ""
 
             if (piece) {
                 const src = get_piece_sprite(piece)
@@ -1191,6 +1882,7 @@ function render_history() {
 
     for (let i = history.length - 1; i >= 1; i--) {
         const entry = history[i].move
+        if (!entry) continue
         const li = document.createElement("li")
         if (i === history_index) {
             li.classList.add("active")
@@ -1201,10 +1893,18 @@ function render_history() {
         num.textContent = `${i}.`
         li.appendChild(num)
 
-        li.appendChild(create_move_icon(entry.piece))
+        if (entry.piece) {
+            li.appendChild(create_move_icon(entry.piece))
+        }
 
         const text = document.createElement("span")
-        text.textContent = `${to_algebraic(entry.from.row, entry.from.col)} \u2192 ${to_algebraic(entry.to.row, entry.to.col)}`
+        if (entry.label) {
+            text.textContent = entry.label
+        } else if (entry.from && entry.to) {
+            text.textContent = `${to_algebraic(entry.from.row, entry.from.col)} \u2192 ${to_algebraic(entry.to.row, entry.to.col)}`
+        } else {
+            text.textContent = "turn"
+        }
         li.appendChild(text)
 
         if (entry.captured) {
@@ -1247,6 +1947,9 @@ function show_game_screen() {
     game_screen.hidden = false
     update_profile_ui()
     render_board()
+    if (typeof update_board_view_transform === "function") {
+        update_board_view_transform()
+    }
     render_arrows()
     render_history()
     update_turn_ui()
@@ -1315,9 +2018,23 @@ board_el.addEventListener("mousedown", (e) => {
     const sq = get_square_from_point(e.clientX, e.clientY)
     if (!sq) return
 
-    // right click starts highlight or arrow
+    // right click cancels active targeting or starts highlight or arrow
     if (e.button === 2) {
         e.preventDefault()
+        if (typeof clear_targeting_mode === "function" && typeof mod_targeting_mode !== "undefined" && mod_targeting_mode) {
+            clear_targeting_mode(true)
+            return
+        }
+        if (is_board_pannable()) {
+            board_pan_drag = {
+                start_x: e.clientX,
+                start_y: e.clientY,
+                orig_x: board_pan_x,
+                orig_y: board_pan_y,
+                moved: false,
+            }
+            return
+        }
         clear_premove()
         right_drag = {
             from: sq,
@@ -1328,6 +2045,10 @@ board_el.addEventListener("mousedown", (e) => {
     }
 
     if (e.button !== 0) return
+
+    if (typeof handle_targeting_click === "function" && handle_targeting_click(sq, e)) {
+        return
+    }
 
     clear_annotations()
 
@@ -1415,12 +2136,13 @@ function render_piece_toolbar() {
         grid = Array.from({ length: 8 }, () => Array(8).fill(null))
         selected = null
         last_move = null
-        history = [{ grid: clone_grid(grid), last_move: null, move: null }]
+        history = [{ grid: clone_grid(grid), last_move: null, move: null, turn: "w", mod_state: {}, shape: get_board_shape_snapshot(), turn_id: "0-init" }]
         history_index = 0
         clear_annotations()
         render_board()
         render_history()
         render_captured()
+        update_turn_ui()
     })
     controls.appendChild(clear_btn)
 
@@ -1464,6 +2186,15 @@ function is_over_toolbar(client_x, client_y) {
 }
 
 window.addEventListener("mousemove", (e) => {
+    if (board_pan_drag) {
+        const dx = e.clientX - board_pan_drag.start_x
+        const dy = e.clientY - board_pan_drag.start_y
+        if (Math.hypot(dx, dy) > 3) board_pan_drag.moved = true
+        board_pan_x = board_pan_drag.orig_x + dx
+        board_pan_y = board_pan_drag.orig_y + dy
+        update_board_view_transform()
+        return
+    }
     if (toolbar_drag) {
         drag_ghost.style.left = `${e.clientX}px`
         drag_ghost.style.top = `${e.clientY}px`
@@ -1499,6 +2230,10 @@ window.addEventListener("mousemove", (e) => {
 })
 
 window.addEventListener("mouseup", (e) => {
+    if (e.button === 2 && board_pan_drag) {
+        board_pan_drag = null
+        return
+    }
     if (e.button === 0 && toolbar_drag) {
         const sq = get_square_from_point(e.clientX, e.clientY)
         if (sq) {
@@ -1571,6 +2306,7 @@ function save_session() {
             opp_profile,
             flipped,
             paused,
+            host_options: typeof get_all_host_option_values === "function" ? get_all_host_option_values() : {},
         }))
     } catch {}
 }
@@ -1595,6 +2331,12 @@ function restore_session() {
         flipped = Boolean(s.flipped)
         opp_profile = s.opp_profile || null
         in_online_game = Boolean(s.in_online_game)
+        if (s.host_options && typeof apply_synced_host_options === "function") {
+            apply_synced_host_options(s.host_options)
+        }
+        if (snap.shape) {
+            restore_board_shape_snapshot(snap.shape)
+        }
         show_game_screen()
         if (s.time_control_min > 0) {
             start_clock(s.time_control_min)
@@ -1704,7 +2446,16 @@ register_net_event("_on_host_connected", () => {
     net_state.color = selected_host_color
     flipped = selected_host_color === "b"
     start_clock(selected_tc_min)
-    send_net_event("sync", { history, time_control_min: selected_tc_min, host_color: selected_host_color })
+    if (typeof reset_active_host_options_to_local === "function") {
+        reset_active_host_options_to_local()
+    }
+    const host_options = typeof get_all_host_option_values === "function" ? get_all_host_option_values() : {}
+    send_net_event("sync", {
+        history,
+        time_control_min: selected_tc_min,
+        host_color: selected_host_color,
+        host_options,
+    })
 })
 
 register_net_event("profile", (payload) => {
@@ -1720,14 +2471,23 @@ register_net_event("sync", (payload) => {
         net_state.color = payload.host_color === "w" ? "b" : "w"
         flipped = net_state.color === "b"
     }
+    if (payload.host_options && typeof apply_synced_host_options === "function") {
+        apply_synced_host_options(payload.host_options)
+    }
     if (!Array.isArray(payload.history) || !payload.history.length) return
-    history = payload.history.map((snap) => ({
+    history = payload.history.map((snap, i) => ({
         grid: clone_grid(snap.grid),
         last_move: clone_move(snap.last_move),
         move: snap.move ? { ...snap.move } : null,
+        turn: normalize_turn(snap.turn, i % 2 === 0 ? "w" : "b"),
+        mod_state: clone_mod_state(snap.mod_state),
+        shape: snap.shape ? { rows: snap.shape.rows, cols: snap.shape.cols, disabled: Array.isArray(snap.shape.disabled) ? [...snap.shape.disabled] : [] } : null,
     }))
     history_index = history.length - 1
     const latest = history[history_index]
+    if (latest.shape) {
+        restore_board_shape_snapshot(latest.shape)
+    }
     grid = clone_grid(latest.grid)
     last_move = clone_move(latest.last_move)
     selected = null
@@ -1739,6 +2499,84 @@ register_net_event("sync", (payload) => {
     if (typeof payload.time_control_min === "number") {
         start_clock(payload.time_control_min)
     }
+    if (typeof emit_mod_event === "function") {
+        if (had_premove) {
+            emit_mod_event("premove_clear", { prev: had_premove, reason: "rewind" })
+        }
+        const turn = get_turn()
+        emit_mod_event("sync", { history, history_index, turn })
+        emit_mod_event("turn_change", { prev_turn: null, turn, history_index, ply: history_index, reason: "sync", is_remote: true, grid })
+    }
+})
+
+if (board_wrap_el) {
+    board_wrap_el.addEventListener("wheel", (e) => {
+        if (!is_board_pannable() && !(board_rows > 12 || board_cols > 12)) return
+        e.preventDefault()
+        const delta = e.deltaY < 0 ? 0.12 : -0.12
+        board_zoom = Math.max(0.5, Math.min(2.5, board_zoom + delta))
+        update_board_view_transform()
+    }, { passive: false })
+}
+
+function reconcile_turn_conflict() {
+    if (net_state.status !== "connected") return
+    if (net_state.role === "host") {
+        const host_options = typeof get_all_host_option_values === "function" ? get_all_host_option_values() : {}
+        send_net_event("sync", {
+            history,
+            time_control_min: time_control_ms / 60000,
+            host_color: selected_host_color,
+            host_options,
+        })
+    } else {
+        send_net_event("request_sync", {})
+    }
+}
+
+register_net_event("request_sync", () => {
+    if (net_state.role !== "host" || net_state.status !== "connected") return
+    const host_options = typeof get_all_host_option_values === "function" ? get_all_host_option_values() : {}
+    send_net_event("sync", {
+        history,
+        time_control_min: time_control_ms / 60000,
+        host_color: selected_host_color,
+        host_options,
+    })
+})
+
+register_net_event("turn_action", (payload) => {
+    if (!payload) return
+    if (history_index !== history.length - 1) {
+        go_to_history(history.length - 1)
+    }
+    if (payload.turn_id && is_duplicate_turn_id(payload.turn_id)) return
+    const cur_snap = get_history_snapshot()
+    if (payload.base_turn_id && cur_snap && cur_snap.turn_id && payload.base_turn_id !== cur_snap.turn_id) {
+        reconcile_turn_conflict()
+        return
+    }
+    if (payload.shape) {
+        restore_board_shape_snapshot(payload.shape)
+    }
+    if (Array.isArray(payload.grid)) {
+        grid = clone_grid(payload.grid)
+    }
+    if (payload.last_move !== undefined) {
+        last_move = clone_move(payload.last_move)
+    }
+    commit_turn({
+        move: payload.move || null,
+        actor: payload.actor,
+        reason: payload.reason || "mod",
+        next_turn: payload.next_turn,
+        mod_state: payload.mod_state,
+        shape: payload.shape || null,
+        turn_id: payload.turn_id || null,
+        is_remote: true,
+        skip_turn_hooks: true,
+        sync: false,
+    })
 })
 
 register_net_event("timeout", (payload) => {
@@ -1828,7 +2666,11 @@ export_btn.addEventListener("click", () => {
     json_mode = "export"
     json_modal_title.textContent = "export game"
     json_action_btn.textContent = "copy"
-    json_textarea.value = JSON.stringify({ history, time_control_min: time_control_ms / 60000 })
+    json_textarea.value = JSON.stringify({
+        history,
+        time_control_min: time_control_ms / 60000,
+        host_options: typeof get_all_host_option_values === "function" ? get_all_host_option_values() : {},
+    })
     json_textarea.readOnly = true
     json_modal.hidden = false
 })
@@ -1865,6 +2707,12 @@ json_action_btn.addEventListener("click", async () => {
         history = parsed.history
         history_index = history.length - 1
         const latest = history[history_index]
+        if (parsed.host_options && typeof apply_synced_host_options === "function") {
+            apply_synced_host_options(parsed.host_options)
+        }
+        if (latest.shape) {
+            restore_board_shape_snapshot(latest.shape)
+        }
         grid = clone_grid(latest.grid)
         last_move = clone_move(latest.last_move)
         selected = null
@@ -1885,7 +2733,26 @@ json_action_btn.addEventListener("click", async () => {
 
 register_net_event("move", (payload) => {
     if (!payload.from || !payload.to) return
-    move_piece(payload.from, payload.to, true, true, payload.promotion || null)
+    const cur_snap = get_history_snapshot()
+    if (payload.base_turn_id && cur_snap && cur_snap.turn_id && payload.base_turn_id !== cur_snap.turn_id) {
+        reconcile_turn_conflict()
+        return
+    }
+    move_piece(
+        payload.from,
+        payload.to,
+        true,
+        true,
+        payload.promotion || null,
+        {
+            next_turn: payload.next_turn || null,
+            mod_state: payload.mod_state || null,
+            shape: payload.shape || null,
+            grid: Array.isArray(payload.grid) ? payload.grid : null,
+            turn_id: payload.turn_id || null,
+            ply: payload.ply,
+        }
+    )
 })
 
 register_net_event("rewind", () => {
@@ -1956,6 +2823,9 @@ for (const btn of host_color_btns) {
 
 title_host_btn.addEventListener("click", () => {
     copy_code_btn.textContent = "copy"
+    if (typeof render_host_mod_options === "function") {
+        render_host_mod_options()
+    }
     host_modal.hidden = false
     host_game()
 })
@@ -2048,6 +2918,12 @@ if (!restore_session()) {
     render_history()
     update_turn_ui()
 }
+
+window.addEventListener("resize", () => {
+    if (typeof update_board_view_transform === "function") {
+        update_board_view_transform()
+    }
+})
 
 window.addEventListener("mousedown", (e) => {
     if (!pending_premove) return

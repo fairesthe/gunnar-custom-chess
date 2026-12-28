@@ -179,11 +179,6 @@
             </div>
             <div id="create-mod-result" class="create-result" hidden>
                 <span id="create-result-text" class="mono muted"></span>
-                <div id="open-ide-row" class="row-gap"></div>
-                <ol id="create-steps" class="create-steps muted">
-                    <li>click an IDE above to open your mod folder</li>
-                    <li>ask the AI agent to build the mod (it reads <code>AGENTS.md</code>)</li>
-                </ol>
                 <button id="copy-ai-prompt-btn" class="btn btn-icon-row mod-btn" type="button">
                     <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <rect x="9" y="9" width="13" height="13" rx="2"/>
@@ -191,6 +186,11 @@
                     </svg>
                     <span>copy prompt for ai</span>
                 </button>
+                <div id="open-ide-row" class="row-gap"></div>
+                <ol id="create-steps" class="create-steps muted">
+                    <li>click an IDE above to open your mod folder</li>
+                    <li>ask the AI agent to build the mod (it reads <code>AGENTS.md</code>)</li>
+                </ol>
             </div>
         </div>
     </section>
@@ -198,7 +198,6 @@
     <div id="host-modal" class="modal-backdrop" hidden>
         <div class="card modal-card" role="dialog" aria-modal="true" aria-labelledby="host-modal-title">
             <h2 id="host-modal-title" class="modal-title">host game</h2>
-            <p class="subtitle">share this room code with a friend</p>
 
             <div class="time-control-box">
                 <span class="label">time control</span>
@@ -220,10 +219,16 @@
                 </div>
             </div>
 
+            <div id="host-mod-options" class="time-control-box" hidden>
+                <span class="label">mod options</span>
+                <div id="host-mod-options-list" class="host-mod-options-list"></div>
+            </div>
+
             <div class="code-box">
                 <span id="host-code-text" class="code-text">----</span>
                 <button id="copy-code-btn" class="btn btn-primary" type="button">copy</button>
             </div>
+            <p class="subtitle">share this room code with a friend</p>
 
             <button id="cancel-host-btn" class="btn full-w" type="button">cancel</button>
             <p class="muted" style="font-size: 13px;">waiting for opponent...</p>
@@ -570,7 +575,10 @@
         </button>
         <div id="back-to-mod-hint" class="back-to-mod-hint muted" hidden>if you edit the mod in your editor, click reload when it updates</div>
 
+        <div id="mod-slot-left" class="mod-slot mod-slot-rail" hidden></div>
+
         <div class="board-column">
+            <div id="mod-slot-top" class="mod-slot mod-slot-bar" hidden></div>
             <div id="opp-bar" class="player-bar">
                 <div class="player-row">
                     <img id="opp-avatar" class="avatar avatar-sm" src="assets/default-pfp.png" alt="opponent">
@@ -599,6 +607,7 @@
                     <div id="pause-overlay" class="pause-overlay" hidden>game paused</div>
                 </div>
             </div>
+            <p id="board-pan-hint" class="muted board-pan-hint" hidden>right-click drag to pan board (scroll to zoom)</p>
 
             <div id="self-bar" class="player-bar">
                 <div class="player-row">
@@ -618,6 +627,7 @@
             </div>
 
             <div id="piece-toolbar" class="card piece-toolbar" hidden></div>
+            <div id="mod-slot-bottom" class="mod-slot mod-slot-bar" hidden></div>
         </div>
 
         <div class="side-column">
@@ -642,8 +652,11 @@
                         <button id="last-btn" class="btn mono" type="button" title="latest move">&gt;|</button>
                     </div>
                 </div>
+                <div id="mod-slot-side" class="mod-slot mod-slot-side" hidden></div>
             </aside>
         </div>
+
+        <div id="mod-slot-right" class="mod-slot mod-slot-rail" hidden></div>
     </main>
 
     <script>

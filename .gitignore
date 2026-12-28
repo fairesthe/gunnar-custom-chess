@@ -9,6 +9,7 @@ env/
 # local app state and saves
 save.json
 save.lock
+.webview_storage/
 
 # generated / downloaded runtime files
 models/
