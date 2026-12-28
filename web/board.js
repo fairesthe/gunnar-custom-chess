@@ -1956,6 +1956,20 @@ function show_game_screen() {
     render_clocks()
     if (typeof emit_mod_event === "function") {
         emit_mod_event("game_start", { online: in_online_game })
+        // re-snapshot ply 0 so starting pieces/state changed in game_start stick on history rewind
+        if (history_index === 0 && history.length === 1) {
+            const saved_mod_state = history[0] && history[0].mod_state ? clone_mod_state(history[0].mod_state) : {}
+            const saved_shape = typeof get_board_shape_snapshot === "function" ? get_board_shape_snapshot() : { rows: 8, cols: 8, disabled: [] }
+            history[0] = {
+                grid: clone_grid(grid),
+                last_move: null,
+                move: null,
+                turn: get_turn(),
+                mod_state: saved_mod_state,
+                shape: saved_shape,
+                turn_id: history[0] && history[0].turn_id ? history[0].turn_id : "0-init",
+            }
+        }
     }
 }
 
