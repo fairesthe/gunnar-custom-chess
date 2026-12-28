@@ -2505,6 +2505,8 @@ register_net_event("sync", (payload) => {
     grid = clone_grid(latest.grid)
     last_move = clone_move(latest.last_move)
     selected = null
+    const had_premove = pending_premove
+    pending_premove = null
     clear_annotations()
     render_board()
     render_history()
