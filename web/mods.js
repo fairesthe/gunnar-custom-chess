@@ -359,6 +359,56 @@ function shake_board(options = {}, is_remote = false) {
     }
 }
 
+function flash_square(row, col, options = {}, is_remote = false) {
+    if (!board_el) return null
+    const size = typeof get_board_size === "function" ? get_board_size() : { rows: 8, cols: 8 }
+    const { vr, vc } = get_visual_coords(row, col)
+    const color = options.color ? String(options.color) : "rgba(255, 220, 90, 0.75)"
+    const duration = Math.max(150, Math.min(2400, Number(options.duration) || 450))
+
+    const el = document.createElement("div")
+    el.className = "mod-square-flash"
+    el.style.left = `${vc * (100 / size.cols)}%`
+    el.style.top = `${vr * (100 / size.rows)}%`
+    el.style.width = `${100 / size.cols}%`
+    el.style.height = `${100 / size.rows}%`
+    el.style.setProperty("--flash-color", color)
+    el.style.animationDuration = `${duration}ms`
+    board_el.appendChild(el)
+
+    const timer = setTimeout(() => el.remove(), duration + 30)
+    if (!is_remote && options.sync !== false && typeof send_net_event === "function" && typeof net_state !== "undefined" && net_state.status === "connected") {
+        send_net_event("mod_fx_flash", { row, col, color, duration })
+    }
+    return () => {
+        clearTimeout(timer)
+        el.remove()
+    }
+}
+
+function show_banner(text, options = {}, is_remote = false) {
+    const layer = get_fx_layer()
+    if (!layer || text === undefined || text === null) return null
+    const duration = Math.max(500, Math.min(5000, Number(options.duration) || 1800))
+    const color = options.color ? String(options.color) : ""
+
+    const el = document.createElement("div")
+    el.className = "mod-fx-banner"
+    el.textContent = String(text)
+    if (color) el.style.color = color
+    el.style.animationDuration = `${duration}ms`
+    layer.appendChild(el)
+
+    const timer = setTimeout(() => el.remove(), duration + 40)
+    if (!is_remote && options.sync !== false && typeof send_net_event === "function" && typeof net_state !== "undefined" && net_state.status === "connected") {
+        send_net_event("mod_fx_banner", { text: String(text), color, duration })
+    }
+    return () => {
+        clearTimeout(timer)
+        el.remove()
+    }
+}
+
 if (typeof register_net_event === "function") {
     register_net_event("mod_fx_bubble", (p) => {
         if (!p) return
@@ -375,6 +425,14 @@ if (typeof register_net_event === "function") {
     register_net_event("mod_fx_shake", (p) => {
         if (!p) return
         shake_board({ intensity: p.intensity, duration: p.duration, sync: false }, true)
+    })
+    register_net_event("mod_fx_flash", (p) => {
+        if (!p) return
+        flash_square(p.row, p.col, { color: p.color, duration: p.duration, sync: false }, true)
+    })
+    register_net_event("mod_fx_banner", (p) => {
+        if (!p) return
+        show_banner(p.text, { color: p.color, duration: p.duration, sync: false }, true)
     })
 }
 
@@ -1199,6 +1257,8 @@ async function fetch_and_load_mods() {
                 show_floating_text: (row, col, text, options = {}) => show_floating_text(row, col, text, options, false),
                 spawn_particles: (row, col, options = {}) => spawn_particles(row, col, options, false),
                 shake_board: (options = {}) => shake_board(options, false),
+                flash_square: (row, col, options = {}) => flash_square(row, col, options, false),
+                banner: (text, options = {}) => show_banner(text, options, false),
                 play_fx,
                 is_live_play,
                 get_fx_layer,

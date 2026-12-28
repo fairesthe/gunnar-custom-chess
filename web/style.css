@@ -1978,6 +1978,47 @@ body.is-dragging * {
     pointer-events: none;
 }
 
+.mod-square-flash {
+    position: absolute;
+    z-index: 23;
+    pointer-events: none;
+    background: var(--flash-color, rgba(255, 220, 90, 0.75));
+    box-shadow: inset 0 0 18px var(--flash-color, rgba(255, 220, 90, 0.75));
+    animation: mod-square-flash 450ms ease-out forwards;
+}
+
+@keyframes mod-square-flash {
+    0% { opacity: 0.9; }
+    100% { opacity: 0; }
+}
+
+.mod-fx-banner {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    z-index: 27;
+    padding: 8px 18px;
+    border-radius: 8px;
+    background: rgba(18, 17, 16, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.65);
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    color: #fff;
+    white-space: nowrap;
+    pointer-events: none;
+    animation: mod-fx-banner 1800ms ease-in-out forwards;
+}
+
+@keyframes mod-fx-banner {
+    0% { opacity: 0; transform: translate(-50%, -50%) scale(0.92); }
+    12% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+    82% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+    100% { opacity: 0; transform: translate(-50%, -50%) scale(1.03); }
+}
+
 @keyframes mod-board-shake {
     0% { transform: translate(0, 0); }
     15% { transform: translate(calc(var(--shake-amp, 6px) * -1), calc(var(--shake-amp, 6px) * 0.4)); }
