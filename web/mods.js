@@ -387,12 +387,15 @@ async function fetch_and_load_mods() {
         create_mod_screen.hidden = true
         if (typeof update_active_mods_btn === "function") update_active_mods_btn()
         show_sync_waiting(
-            temp_rejoin.role === "host" ? "reopening room" : "rejoining room",
-            `reconnecting to ${temp_rejoin.code}...`
+            temp_rejoin.role === "host" ? "reopening room" : "joining room",
+            `connecting to ${temp_rejoin.code}...`
         )
         if (temp_rejoin.role === "host") {
             if (typeof temp_rejoin.tc_min === "number") {
                 selected_tc_min = temp_rejoin.tc_min
+            }
+            if (temp_rejoin.host_color === "w" || temp_rejoin.host_color === "b") {
+                selected_host_color = temp_rejoin.host_color
             }
             begin_rejoin("host", temp_rejoin.code)
         } else {
@@ -474,7 +477,7 @@ function handle_rejoin_retry() {
     }
     rejoin_retries_left -= 1
     show_sync_waiting(
-        rejoin_target_role === "host" ? "reopening room" : "rejoining room",
+        rejoin_target_role === "host" ? "reopening room" : "joining room",
         rejoin_target_role === "host"
             ? `reopening ${rejoin_target_code}...`
             : `waiting for host (${rejoin_target_code})...`
@@ -545,8 +548,9 @@ function check_union_complete() {
         const code = net_state.code
         const role = net_state.role
         const tc_min = typeof selected_tc_min === "number" ? selected_tc_min : 0
+        const host_color = typeof selected_host_color === "string" ? selected_host_color : "w"
         try {
-            sessionStorage.setItem("cc_temp_rejoin", JSON.stringify({ code, role, tc_min }))
+            sessionStorage.setItem("cc_temp_rejoin", JSON.stringify({ code, role, tc_min, host_color }))
         } catch {}
         show_sync_waiting("syncing mods", "reloading with synced mods...")
         setTimeout(() => window.location.reload(), 150)

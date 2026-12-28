@@ -168,6 +168,7 @@ let opp_profile = null
 
 // timer and disconnect state
 let selected_tc_min = 0
+let selected_host_color = "w"
 let time_control_ms = 0
 let clocks = { w: 0, b: 0 }
 let clock_timer = null
@@ -857,7 +858,10 @@ function move_piece(from, to, animate = false, is_remote = false, promotion = nu
     render_captured()
 
     if (in_online_game || net_state.status === "connected") {
-        if (!has_any_legal_move(grid, next_turn, last_move)) {
+        // backup win check in case a mod lets the king get captured or removed
+        if ((captured && captured.type === "k") || !find_king(grid, next_turn)) {
+            end_game(piece.color, "king captured", false)
+        } else if (!has_any_legal_move(grid, next_turn, last_move)) {
             if (next_in_check) {
                 end_game(piece.color, "checkmate", false)
             } else {
@@ -1697,8 +1701,10 @@ register_net_event("_on_connected", () => {
 })
 
 register_net_event("_on_host_connected", () => {
+    net_state.color = selected_host_color
+    flipped = selected_host_color === "b"
     start_clock(selected_tc_min)
-    send_net_event("sync", { history, time_control_min: selected_tc_min })
+    send_net_event("sync", { history, time_control_min: selected_tc_min, host_color: selected_host_color })
 })
 
 register_net_event("profile", (payload) => {
@@ -1710,6 +1716,10 @@ register_net_event("profile", (payload) => {
 })
 
 register_net_event("sync", (payload) => {
+    if (net_state.role === "guest" && (payload.host_color === "w" || payload.host_color === "b")) {
+        net_state.color = payload.host_color === "w" ? "b" : "w"
+        flipped = net_state.color === "b"
+    }
     if (!Array.isArray(payload.history) || !payload.history.length) return
     history = payload.history.map((snap) => ({
         grid: clone_grid(snap.grid),
@@ -1934,6 +1944,15 @@ for (const btn of tc_btns) {
 tc_custom_input.addEventListener("input", () => {
     selected_tc_min = Math.max(1, Number(tc_custom_input.value) || 1)
 })
+
+const host_color_btns = Array.from(document.querySelectorAll(".host-color-btn"))
+for (const btn of host_color_btns) {
+    btn.addEventListener("click", () => {
+        for (const b of host_color_btns) b.classList.remove("active")
+        btn.classList.add("active")
+        selected_host_color = btn.dataset.color === "b" ? "b" : "w"
+    })
+}
 
 title_host_btn.addEventListener("click", () => {
     copy_code_btn.textContent = "copy"
