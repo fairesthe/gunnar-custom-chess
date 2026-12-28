@@ -478,7 +478,93 @@ function register_priority_hook(list, handler, options = {}) {
     list.sort((a, b) => (b.priority - a.priority) || a.id.localeCompare(b.id))
 }
 
+let fx_input_locked = false
+let fx_lock_timer = null
+let fx_active_count = 0
+
+function is_live_play() {
+    if (!Array.isArray(history) || !history.length) return true
+    return history_index === history.length - 1
+}
+
+function get_fx_layer() {
+    const wrap = document.querySelector(".board-wrap") || board_el
+    if (!wrap) return null
+    let layer = wrap.querySelector(".board-fx-layer")
+    if (!layer) {
+        layer = document.createElement("div")
+        layer.className = "board-fx-layer"
+        wrap.appendChild(layer)
+    }
+    return layer
+}
+
+function clear_fx_lock() {
+    fx_input_locked = false
+    if (fx_lock_timer) {
+        clearTimeout(fx_lock_timer)
+        fx_lock_timer = null
+    }
+}
+
+function play_fx(fn, options = {}) {
+    if (typeof fn !== "function") return null
+    if (!options.allow_history && !is_live_play()) return null
+    const layer = get_fx_layer()
+    if (!layer) return null
+
+    const duration = Math.max(100, Math.min(6000, Number(options.duration) || 1200))
+    const block_input = Boolean(options.block_input)
+    let done = false
+
+    fx_active_count += 1
+    if (block_input) {
+        fx_input_locked = true
+        if (fx_lock_timer) clearTimeout(fx_lock_timer)
+        // hard safety cap so a broken fx callback can never freeze a match
+        fx_lock_timer = setTimeout(() => {
+            clear_fx_lock()
+        }, duration + 50)
+    }
+
+    const fx_root = document.createElement("div")
+    fx_root.className = "mod-fx-instance"
+    layer.appendChild(fx_root)
+
+    const cleanup = () => {
+        if (done) return
+        done = true
+        fx_root.remove()
+        fx_active_count = Math.max(0, fx_active_count - 1)
+        if (block_input && fx_active_count === 0) {
+            clear_fx_lock()
+        }
+    }
+
+    const timer = setTimeout(cleanup, duration + 20)
+
+    try {
+        const res = fn({ layer: fx_root, duration, done: cleanup })
+        if (res && typeof res.then === "function") {
+            res.finally(() => {
+                clearTimeout(timer)
+                cleanup()
+            })
+        }
+    } catch (err) {
+        console.error("mod play_fx error", err)
+        clearTimeout(timer)
+        cleanup()
+    }
+
+    return () => {
+        clearTimeout(timer)
+        cleanup()
+    }
+}
+
 function run_can_pick_up_hooks(ctx) {
+    if (fx_input_locked) return false
     for (const entry of mod_can_pick_up_hooks) {
         if (mod_disabled_runtime.has(entry.id)) continue
         try {
@@ -492,6 +578,7 @@ function run_can_pick_up_hooks(ctx) {
 }
 
 function run_can_move_hooks(ctx) {
+    if (fx_input_locked) return false
     for (const entry of mod_can_move_hooks) {
         if (mod_disabled_runtime.has(entry.id)) continue
         try {
@@ -1112,6 +1199,9 @@ async function fetch_and_load_mods() {
                 show_floating_text: (row, col, text, options = {}) => show_floating_text(row, col, text, options, false),
                 spawn_particles: (row, col, options = {}) => spawn_particles(row, col, options, false),
                 shake_board: (options = {}) => shake_board(options, false),
+                play_fx,
+                is_live_play,
+                get_fx_layer,
 
                 // dom handles
                 board_el,

@@ -1964,6 +1964,20 @@ body.is-dragging * {
     animation: mod-board-shake 320ms ease-out;
 }
 
+.board-fx-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 24;
+    overflow: hidden;
+}
+
+.mod-fx-instance {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+
 @keyframes mod-board-shake {
     0% { transform: translate(0, 0); }
     15% { transform: translate(calc(var(--shake-amp, 6px) * -1), calc(var(--shake-amp, 6px) * 0.4)); }

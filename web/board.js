@@ -221,6 +221,7 @@ let clocks = { w: 0, b: 0 }
 let clock_timer = null
 let last_tick = 0
 let game_over = false
+let game_over_sent = false
 let paused = false
 let in_online_game = false
 let disconnect_timer = null
@@ -479,7 +480,13 @@ function end_draw(reason, send_event = false) {
 }
 
 function end_game(winner_color, reason = "", send_event = false, event_type = "timeout") {
-    if (game_over) return
+    if (game_over) {
+        if (send_event && !game_over_sent && net_state.status === "connected") {
+            game_over_sent = true
+            send_net_event(event_type, { winner: winner_color, reason })
+        }
+        return
+    }
     game_over = true
     stop_clock()
     stop_disconnect_timer()
@@ -506,7 +513,8 @@ function end_game(winner_color, reason = "", send_event = false, event_type = "t
     play_sound("notify")
     render_clocks()
 
-    if (send_event && net_state.status === "connected") {
+    if (send_event && !game_over_sent && net_state.status === "connected") {
+        game_over_sent = true
         send_net_event(event_type, { winner: winner_color, reason })
     }
 }
@@ -516,6 +524,7 @@ function start_clock(minutes) {
     time_control_ms = Math.max(0, Number(minutes) || 0) * 60 * 1000
     clocks = { w: time_control_ms, b: time_control_ms }
     game_over = false
+    game_over_sent = false
     gameover_modal.hidden = true
     render_clocks()
 
@@ -1992,6 +2001,7 @@ function show_title_screen() {
     set_paused(false, true)
     in_online_game = false
     game_over = false
+    game_over_sent = false
     const back_btn = document.getElementById("back-to-mod-btn")
     if (back_btn) back_btn.hidden = true
     close_all_modals()
@@ -2522,6 +2532,15 @@ register_net_event("sync", (payload) => {
         const turn = get_turn()
         emit_mod_event("sync", { history, history_index, turn })
         emit_mod_event("turn_change", { prev_turn: null, turn, history_index, ply: history_index, reason: "sync", is_remote: true, grid })
+    }
+    if (!game_over) {
+        const w_king = find_king(grid, "w")
+        const b_king = find_king(grid, "b")
+        if (!w_king && b_king) {
+            end_game("b", "king captured", false)
+        } else if (!b_king && w_king) {
+            end_game("w", "king captured", false)
+        }
     }
 })
 
