@@ -1960,6 +1960,20 @@ body.is-dragging * {
     }
 }
 
+.mod-board-shake {
+    animation: mod-board-shake 320ms ease-out;
+}
+
+@keyframes mod-board-shake {
+    0% { transform: translate(0, 0); }
+    15% { transform: translate(calc(var(--shake-amp, 6px) * -1), calc(var(--shake-amp, 6px) * 0.4)); }
+    30% { transform: translate(var(--shake-amp, 6px), calc(var(--shake-amp, 6px) * -0.4)); }
+    45% { transform: translate(calc(var(--shake-amp, 6px) * -0.7), calc(var(--shake-amp, 6px) * 0.3)); }
+    60% { transform: translate(calc(var(--shake-amp, 6px) * 0.5), calc(var(--shake-amp, 6px) * -0.2)); }
+    80% { transform: translate(calc(var(--shake-amp, 6px) * -0.25), 0); }
+    100% { transform: translate(0, 0); }
+}
+
 @keyframes mod-bubble-in {
     from {
         opacity: 0;

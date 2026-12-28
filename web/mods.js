@@ -327,6 +327,38 @@ function spawn_particles(row, col, options = {}, is_remote = false) {
     }
 }
 
+let mod_shake_timer = null
+
+function shake_board(options = {}, is_remote = false) {
+    const target = document.querySelector(".board-wrap") || board_el
+    if (!target) return null
+    const intensity = Math.max(1, Math.min(20, Number(options.intensity) || 6))
+    const duration = Math.max(100, Math.min(1500, Number(options.duration) || 320))
+
+    target.style.setProperty("--shake-amp", `${intensity}px`)
+    target.style.animationDuration = `${duration}ms`
+    target.classList.remove("mod-board-shake")
+    void target.offsetWidth
+    target.classList.add("mod-board-shake")
+
+    if (mod_shake_timer) clearTimeout(mod_shake_timer)
+    mod_shake_timer = setTimeout(() => {
+        target.classList.remove("mod-board-shake")
+        mod_shake_timer = null
+    }, duration + 20)
+
+    if (!is_remote && options.sync !== false && typeof send_net_event === "function" && typeof net_state !== "undefined" && net_state.status === "connected") {
+        send_net_event("mod_fx_shake", { intensity, duration })
+    }
+    return () => {
+        if (mod_shake_timer) {
+            clearTimeout(mod_shake_timer)
+            mod_shake_timer = null
+        }
+        target.classList.remove("mod-board-shake")
+    }
+}
+
 if (typeof register_net_event === "function") {
     register_net_event("mod_fx_bubble", (p) => {
         if (!p) return
@@ -339,6 +371,10 @@ if (typeof register_net_event === "function") {
     register_net_event("mod_fx_particles", (p) => {
         if (!p) return
         spawn_particles(p.row, p.col, { ...p, sync: false }, true)
+    })
+    register_net_event("mod_fx_shake", (p) => {
+        if (!p) return
+        shake_board({ intensity: p.intensity, duration: p.duration, sync: false }, true)
     })
 }
 
@@ -1075,6 +1111,7 @@ async function fetch_and_load_mods() {
                 show_speech_bubble: (row, col, text, options = {}) => show_speech_bubble(row, col, text, options, false),
                 show_floating_text: (row, col, text, options = {}) => show_floating_text(row, col, text, options, false),
                 spawn_particles: (row, col, options = {}) => spawn_particles(row, col, options, false),
+                shake_board: (options = {}) => shake_board(options, false),
 
                 // dom handles
                 board_el,

@@ -286,6 +286,7 @@ To prevent mods from overflowing the 240px sidebar or colliding with other enabl
 - `mod_api.show_speech_bubble(row, col, text, { duration?, sync? })` — renders an auto-dismissing speech bubble anchored to the tile inside `mod_api.board_el` (flip-aware and synced to both players by default).
 - `mod_api.show_floating_text(row, col, text, { color?, duration?, sync? })` — renders brief floating text anchored to the tile and synced to both players by default. **Reserve this for specific needed text info feedback** (like `+1 coin`, `-2 hp`, `frozen!`, `blocked`) — do not spam it for generic juice or move feedback.
 - `mod_api.spawn_particles(row, col, { count?, color?, speed?, size?, duration?, spread?, gravity?, emoji?, sync? })` — spawns a lightweight, deterministic particle burst anchored to the tile inside `mod_api.board_el` and synced to both players by default (uses a seeded PRNG so both clients see the exact same burst). **Prefer `spawn_particles` for visual juice** (splashes, sparks, impacts, teleports, explosions, harvests, captures).
+- `mod_api.shake_board({ intensity?, duration?, sync? })` — shakes `.board-wrap` briefly for heavy impacts/explosions/captures and syncs to both players by default.
 
 ### DOM Handles
 - `mod_api.board_el` — the 8×8 grid element (`#board`)
